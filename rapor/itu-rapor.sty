@@ -1,0 +1,154 @@
+% itu-rapor.sty
+% Format of "Template for Graduation Project Reports (23.01.2022)",
+% ITU Faculty of Aeronautics and Astronautics, UCK/UZB 4901(E)/4902(E).
+% Use with \documentclass[10pt]{article}. The text itself goes in main.tex.
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{itu-rapor}[2026/12/05 ITU graduation project report format]
+
+% ---------------------------------------------------------------- page
+% US Letter, 1 in margins on all sides, page number centred at the bottom.
+\RequirePackage[letterpaper,margin=1in,footskip=0.39in]{geometry}
+\pagestyle{plain}
+
+% ---------------------------------------------------------------- fonts
+% Times New Roman 10 pt, single spacing.
+\RequirePackage[T1]{fontenc}
+\RequirePackage{amsmath,amssymb}
+\IfFileExists{newtxtext.sty}
+  {\RequirePackage{newtxtext}\RequirePackage{newtxmath}}
+  {\RequirePackage{mathptmx}}
+\RequirePackage{bm}
+\RequirePackage{microtype}
+
+% ---------------------------------------------------------------- paragraphs
+% First line indented, no blank line between paragraphs, fully justified.
+\setlength{\parindent}{0.2in}
+\setlength{\parskip}{0pt}
+\RequirePackage{indentfirst}   % template: the first line of every paragraph is indented, also after a heading
+
+% ---------------------------------------------------------------- headings
+% Heading 1: "I. Abstract"      bold, 11 pt, centred, Roman numerals
+% Heading 2: "A. Methods ..."   bold, flush left, capital letters
+% Heading 3: "1. ..."           italic, flush left, Arabic numerals
+\RequirePackage{titlesec}
+\renewcommand{\thesection}{\Roman{section}}
+\renewcommand{\thesubsection}{\Alph{subsection}}
+\renewcommand{\thesubsubsection}{\arabic{subsubsection}}
+\renewcommand{\p@subsection}{\thesection.}
+\renewcommand{\p@subsubsection}{\thesection.\thesubsection.}
+\titleformat{\section}
+  {\centering\bfseries\fontsize{11}{13}\selectfont}{\thesection.}{0.3em}{}
+\titlespacing*{\section}{0pt}{18pt}{2pt}
+\titleformat{\subsection}
+  {\bfseries\normalsize}{\hspace*{0.25in}\makebox[0.25in][l]{\thesubsection.}}{0pt}{}
+\titlespacing*{\subsection}{0pt}{10pt}{0pt}
+\titleformat{\subsubsection}
+  {\itshape\normalsize}{\thesubsubsection.}{0.4em}{}
+\titlespacing*{\subsubsection}{0pt}{6pt}{0pt}
+
+% ---------------------------------------------------------------- title block
+\newcommand{\reporttitle}[1]{\gdef\itu@title{#1}}
+\newcommand{\reportauthor}[1]{\gdef\itu@author{#1}}
+\newcommand{\affiliation}[1]{\gdef\itu@affil{#1}}
+\newcommand{\authoremail}[1]{\gdef\itu@email{#1}}
+\newcommand{\advisor}[1]{\gdef\itu@advisor{#1}}
+\newcommand{\coadvisor}[1]{\gdef\itu@coadvisor{#1}}
+\let\itu@coadvisor\@empty
+% Title 18 pt bold (as the Word template prints it; its text says 24 pt);
+% author 16 pt; affiliation 12 pt italic.
+% E-mail and advisor(s) go to the first-page footnote.
+\renewcommand{\maketitle}{%
+  \thispagestyle{plain}%
+  \begin{center}
+    \vspace*{-\topsep}\vspace*{-6pt}%
+    {\fontsize{18}{22}\selectfont\bfseries \itu@title\par}%
+    \vspace{24pt}%
+    {\fontsize{16}{19}\selectfont \itu@author\textsuperscript{1}\par}%
+    \vspace{2pt}%
+    {\fontsize{12}{14}\selectfont\itshape \itu@affil\par}%
+  \end{center}%
+  \begingroup
+    \renewcommand{\thefootnote}{\arabic{footnote}}%
+    \footnotetext[1]{\raggedright E-mail: \itu@email\par
+      \noindent Advisor: \itu@advisor
+      \ifx\itu@coadvisor\@empty\else\par\noindent Co-advisor: \itu@coadvisor\fi}%
+  \endgroup
+  \setcounter{footnote}{1}%
+  \vspace{10pt}%
+}
+
+% ---------------------------------------------------------------- footnotes
+% 10 pt (as the template); marker at the left margin, following lines flush left.
+% Only the footnote text is set to 10 pt; \footnotesize keeps its usual meaning.
+\renewcommand\@makefntext[1]{\fontsize{10}{12}\selectfont\noindent\@makefnmark\,#1}
+
+% ---------------------------------------------------------------- figures, tables
+% Captions bold and centred: "Figure 1: ..." below the figure,
+% "Table 1: ..." above the table.
+\RequirePackage{graphicx}
+\graphicspath{{figures/}}
+\RequirePackage{float}
+\RequirePackage[font=normalsize,labelfont=bf,textfont=bf,labelsep=colon,
+                justification=centering,singlelinecheck=false,skip=6pt]{caption}
+\RequirePackage{subcaption}
+\RequirePackage{array}
+\renewcommand{\arraystretch}{1.3}
+\setlength{\abovecaptionskip}{6pt}
+\setlength{\textfloatsep}{12pt plus 2pt minus 2pt}
+\setlength{\intextsep}{10pt plus 2pt minus 2pt}
+
+% In the text: "Fig. 1", "Eq. (1)", "Table 1" (template rules).
+\newcommand{\figref}[1]{Fig.~\ref{#1}}
+\newcommand{\Figref}[1]{Figure~\ref{#1}}
+\newcommand{\eqnref}[1]{Eq.~\eqref{#1}}
+\newcommand{\Eqnref}[1]{Equation~\eqref{#1}}
+\newcommand{\tabref}[1]{Table~\ref{#1}}
+
+% ---------------------------------------------------------------- lists
+\RequirePackage{enumitem}
+\setlist{nosep}
+\setlist[enumerate,1]{label=\alph*), leftmargin=0.5in}
+\setlist[itemize,1]{leftmargin=0.5in}
+
+% ---------------------------------------------------------------- references
+% 9 pt, numbers in brackets, numbered in order of citation, DOI on its own line.
+\RequirePackage{cite}
+\RequirePackage{url}
+\urlstyle{same}
+\newcommand{\bibdoi}[1]{\newline\hspace*{0.3in}doi: #1}
+\renewenvironment{thebibliography}[1]
+  {\section{References}%
+   \fontsize{9}{11}\selectfont
+   \list{\@biblabel{\@arabic\c@enumiv}}%
+        {\setlength{\labelwidth}{0.3in}%
+         \setlength{\labelsep}{0pt}%
+         \setlength{\leftmargin}{0.2in}%
+         \setlength{\itemindent}{0.3in}%
+         \setlength{\itemsep}{0pt}%
+         \setlength{\parsep}{0pt}%
+         \setlength{\topsep}{2pt}%
+         \def\makelabel##1{##1\hfil}%
+         \usecounter{enumiv}%
+         \let\p@enumiv\@empty
+         \renewcommand\theenumiv{\@arabic\c@enumiv}}%
+   \sloppy
+   \clubpenalty4000
+   \@clubpenalty \clubpenalty
+   \widowpenalty4000%
+   \sfcode`\.\@m}
+  {\def\@noitemerr{\@latex@warning{Empty `thebibliography' environment}}%
+   \endlist}
+
+% ---------------------------------------------------------------- appendices
+% "Appendices" starts on a new page; the first appendix follows on the same page,
+% each later appendix starts on a new page (as in the template).
+\newif\ifitu@firstapp
+\newcommand{\appendicessection}{\clearpage\section{Appendices}\global\itu@firstapptrue}
+\newcommand{\appendixpart}[1]{%
+  \ifitu@firstapp\global\itu@firstappfalse\else\clearpage\fi
+  \subsection{#1}}
+
+% ---------------------------------------------------------------- links
+\RequirePackage[hidelinks]{hyperref}
+
+\endinput

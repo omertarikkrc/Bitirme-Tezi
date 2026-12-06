@@ -1,0 +1,573 @@
+% =====================================================================
+%  UZB 4902E Interim Report
+%  Report (c) in the template: 12-18 pages in total
+%  (appendices, acknowledgments and references are not counted)
+%
+%  Compile: pdflatex -> bibtex -> pdflatex -> pdflatex
+%           (or: latexmk -pdf main.tex)
+% =====================================================================
+\documentclass[10pt]{article}
+\usepackage[table]{xcolor}
+\usepackage{itu-rapor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,shapes.geometric,calc,fit}
+\usepackage{multirow}
+
+\reporttitle{Hierarchical Model Predictive Control for\\ Optimal Vertical Landing of Spacecraft}
+\reportauthor{\"Omer Tar{\i}k Karaca}
+\affiliation{Department of Astronautical Engineering, Istanbul Technical University}
+\authoremail{karacao21@itu.edu.tr}
+\advisor{Prof. Dr. Melike Nikbay, Department of Astronautical Engineering, Istanbul Technical University, nikbay@itu.edu.tr}
+
+% short forms used in the text
+\newcommand{\vect}[1]{\bm{#1}}
+\newcommand{\ctcstc}{CT-cSTC}
+
+\begin{document}
+\maketitle
+
+% =====================================================================
+\section{Abstract}
+% Must fit on the first page. No reference numbers.
+This graduation project develops a two-layer (hierarchical) model predictive control scheme for the powered vertical landing of a reusable rocket stage. The upper layer plans a full six-degree-of-freedom landing trajectory that respects all path constraints, and the lower layer tracks this plan at a higher rate. This interim report covers the upper layer. As its basis, the sequential convex programming method with continuous-time compound state-triggered constraints (CT-cSTC) was selected. The method plans a minimum-time landing in which some constraints switch on only when a condition holds, for example ``below 100~m altitude, the engine gimbal angle must stay below 1~deg.'' A penalty state accumulates every constraint violation along the trajectory, so that the constraints are enforced between the discretization nodes and not only at them.
+
+The original Python implementation of the method was studied and rewritten in MATLAB, with CasADi for the derivatives, YALMIP for the optimization model, and MOSEK as the convex solver. The port was built step by step, and every step was checked against the output of the unmodified Python code. The final MATLAB solution lands the vehicle in 22.65~s with a final mass of 90\,368~kg; the Python reference gives 22.59~s and 90\,353~kg, a difference of about 0.3\% in flight time. A fine-step simulation of the planned controls lands less than 1~mm from the target at the required touchdown speed of 5~m/s. The simulation also shows that most constraints are met along the whole flight, but that five triggered constraints are exceeded by small amounts for short periods, mostly close to the moment when a trigger switches. While porting, thirteen inconsistencies between the paper and its code were found and documented. The MATLAB planner is the starting point for the lower tracking layer, which is the next step of the project.
+
+% =====================================================================
+\section{Introduction and Objectives}
+% 2-3 pages
+Vertical landing of rocket stages has turned reusable launch vehicles from a research topic into an operational reality, and the landing burn is widely regarded as the most demanding phase of the return flight~\cite{blackmore2016autonomous}. In the last tens of seconds, the guidance system must bring a vehicle that may still be tilted and moving fast to a precise point, upright, at a low and safe speed, while respecting the limits of the engine and of the vehicle. Because the propellant margin is small and the conditions at the start of the burn are never exactly known, the landing trajectory has to be computed on board, quickly and reliably. This is the motivation of the project: a guidance and control structure that can plan such a landing with all its constraints and follow it in the presence of disturbances.
+
+\subsection{Literature Review}
+\textit{Powered descent guidance and convex optimization.} The Apollo lunar module used polynomial guidance laws that computed acceleration commands from the current state and the time to go~\cite{klumpp1974apollo}. Such laws are simple, but they cannot handle thrust limits or path constraints explicitly, and they are not fuel optimal. A turning point was the convex programming approach of A\c{c}{\i}kme\c{s}e and Ploen~\cite{acikmese2007convex}. They showed that the nonconvex lower bound on the thrust magnitude can be relaxed without loss (lossless convexification), so that the three-degree-of-freedom (3-DoF) landing problem becomes a second-order cone program (SOCP). An SOCP can be solved to global optimality in polynomial time with interior-point methods. The approach was extended to minimum landing error~\cite{blackmore2010minimum} and to pointing constraints~\cite{acikmese2013lossless}, and methods of this family have been used in flight tests and in the landings of reusable rockets~\cite{blackmore2016autonomous,malyuta2022convex}.
+
+\textit{Six-degree-of-freedom (6-DoF) problems and sequential convex programming.} When the attitude dynamics, aerodynamic forces, and attitude-dependent constraints are included, the problem is no longer convex and lossless convexification alone is not enough. Sequential convex programming (SCP) solves such problems by repeatedly linearizing the dynamics and the nonconvex constraints around the current trajectory and solving a convex subproblem. A trust region keeps each step small enough for the linear model to stay accurate. The successive convexification (SCvx) method of Mao, Szmuk, and A\c{c}{\i}kme\c{s}e comes with convergence guarantees~\cite{mao2016successive}, and it was applied to the free-final-time 6-DoF rocket landing problem~\cite{szmuk2018successive}. A detailed tutorial of these methods and their flight applications is given in Ref.~\cite{malyuta2022convex}.
+
+\textit{State-triggered constraints.} Many landing requirements are conditional. For example, a narrow attitude limit is only needed close to the ground, and a sensor only needs to see the landing site when the vehicle is within its range. Szmuk et al.\ introduced state-triggered constraints (STCs), which switch a constraint on when a trigger condition on the state holds. They are written as continuous functions, so they fit into SCP without integer variables~\cite{szmuk2020successive}. Compound STCs combine several trigger and constraint conditions with logical \textit{and} and \textit{or} operations~\cite{szmuk2019compound}.
+
+\textit{Continuous-time constraint satisfaction.} Direct methods enforce the path constraints only at a finite number of time nodes. Between the nodes, the trajectory can violate the constraints, and with the coarse grids needed for real-time use this inter-sample violation can be large. Elango et al.\ reformulated the path constraints as the integral of a nonnegative penalty, added this integral to the dynamics as an extra state, and required it not to grow. Together with multiple shooting, time dilation, and the prox-linear method, this gives continuous-time constraint satisfaction even on sparse grids~\cite{elango2025continuous}. Uzun et al.\ proposed smooth robustness measures for logical specifications~\cite{uzun2024dgmsr}, and in Ref.~\cite{uzun2025ctcstc} the two ideas were combined into the continuous-time compound STC (CT-cSTC) method: compound STCs for the 6-DoF powered descent problem that are satisfied in continuous time. The prox-linear method used as the SCP algorithm has convergence results for convex-composite problems~\cite{drusvyatskiy2019efficiency}.
+
+\textit{Model predictive control for landing.} Model predictive control (MPC) solves an optimal control problem over a horizon at every sampling instant, applies the first part of the solution, and repeats with the new measured state; this gives feedback while handling constraints explicitly~\cite{rawlings2017mpc}. Wang and Song used a convex MPC with free final time for rocket vertical landing~\cite{wang2018convex}. Uzun et al.\ built a nonlinear MPC on the same continuous-time successive convexification framework~\cite{uzun2024nmpc}. Jung et al.\ split the landing guidance of a reusable launch vehicle into two optimal control problems: one plans a fuel-optimal trajectory, and the other computes real-time tracking commands~\cite{jung2024model}. This split is close to the hierarchical structure of this project.
+
+\subsection{Objectives}
+The aim of the thesis is a hierarchical MPC for the vertical landing of a rocket stage (Fig.~\ref{fig:architecture}). The upper layer plans the full 6-DoF landing trajectory with all constraints, including the triggered ones, and can replan when the state deviates. The lower layer runs at a higher rate and tracks this plan with a linearized model, which is simpler to solve.
+
+Two layers are used because the two tasks need different speeds. A planner of the CT-cSTC type solves a large nonconvex problem with many constraints, and even with sparse grids one solution takes from a fraction of a second to several seconds, depending on the implementation and the hardware. A vehicle that is pushed off its path by wind or by thrust errors needs corrections much more often than that. The trajectory is therefore planned at a low rate with the full model and all constraints, and a feedback controller with a simpler model follows it at a high rate~\cite{malyuta2022convex,jung2024model}. An MPC is a natural choice for the tracking layer, because it can respect the limits of the engine while it corrects the deviations~\cite{rawlings2017mpc}. In such a structure, the quality of the whole system depends first on the planner: the tracking layer can only follow a plan that is feasible and that respects the constraints between its nodes. The project is planned in three parts: (i) an upper-layer planner that is understood in detail and verified, (ii) a lower-layer tracking MPC and the closed loop with disturbances, and (iii) extensions of the vehicle model and of the objective. At the time of this report, only the planner of part (i) is ready, and it computes one plan offline. The MPC stage, that is, the replanning in the upper layer and the tracking MPC in the lower layer, has not been implemented yet.
+
+\begin{figure}[tb]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=2pt, align=center, minimum height=1.0cm, text width=4.9cm, font=\footnotesize},
+  arr/.style={-{Stealth[length=2mm]}, thick},
+  lab/.style={font=\footnotesize, align=center}]
+  \node[box] (up) {\textbf{Upper layer: trajectory planning}\\ CT-cSTC sequential convex\\ programming, replanning every 1--2~s};
+  \node[box, dashed, right=1.5cm of up] (low) {\textbf{Lower layer: tracking MPC}\\ linearized model, step of about 0.1~s\\ \textit{(not implemented yet)}};
+  \node[box, below=1.1cm of low] (veh) {\textbf{Vehicle}\\ 6-DoF dynamics, disturbances};
+  \draw[arr] (up) -- node[lab, above] {reference\\ trajectory} (low);
+  \draw[arr] (low) -- node[lab, right] {thrust and gimbal\\ commands} (veh);
+  \draw[arr] (veh.west) -| node[lab, pos=0.25, below] {measured state} (up.south);
+  \draw[arr] ($(veh.north west)+(0.4,0)$) -- ($(low.south west)+(0.4,0)$);
+\end{tikzpicture}
+\caption{Planned hierarchical structure of the thesis (dashed: not implemented yet).}
+\label{fig:architecture}
+\end{figure}
+
+This report covers part (i). Instead of developing a new planner from the beginning, the CT-cSTC method~\cite{uzun2025ctcstc} was chosen as the upper layer, because it already contains the 6-DoF dynamics, the triggered landing constraints, and the continuous-time constraint satisfaction needed by the thesis. Its authors published the method with Python code, while in this project the controller and the closed-loop simulations are developed in MATLAB, which is widely used for guidance and control development and allows a later connection to Simulink models. A port is only useful if it gives the same results as the original, so a careful port with a verification at every step was chosen as the first phase. The objectives were therefore, first, to understand this code and rebuild it in MATLAB, and then to integrate an MPC as the lower layer. The first objective was completed in this term and is the subject of this report; the MPC integration has not been done yet and is the next step.
+
+
+\textit{Scope and assumptions of this phase.} The vehicle, the mission, and all parameters are those of the CT-cSTC paper; they describe a generic reusable stage and not yet the vehicle of the thesis. The plan is computed once, offline, from a known initial state; there are no disturbances, no model errors, and no tracking layer yet. The results therefore show whether the planner is correct and how it behaves, not how the closed-loop system performs. These assumptions will be removed step by step in the next phase.
+
+The rest of the report is organized as follows. Section~\ref{sec:methods-res} describes the methods and the resources of the work. Section~\ref{sec:problem} states the landing problem, and Section~\ref{sec:scp} explains how it is solved. Section~\ref{sec:matlab} describes the MATLAB implementation, its verification, and the differences found between the paper and its code. Section~\ref{sec:results} presents the results and the plan for the next phase.
+
+% =====================================================================
+\section{Methods and Resources}\label{sec:methods-res}
+% 2-3 pages
+\subsection{Methods Used in This Project}\label{sec:methods}
+\textit{Solution approach.} The landing problem is solved with a direct method: the continuous-time optimal control problem is discretized on a time grid, and the resulting nonconvex problem is solved with sequential convex programming. Each convex subproblem is a convex quadratic program, solved with an interior-point solver. Sections~\ref{sec:problem} and~\ref{sec:scp} give the problem and the algorithm.
+
+\textit{Reproduce first, then change.} The Python code of the paper was found on the GitHub account of the first author of the paper\footnote{\url{https://github.com/sametuzun781/CT-cSTC}, MIT license. The repository given in the paper only points to this one.} and examined cell by cell. An equivalent code was then written in MATLAB. One rule was kept throughout: the MATLAB code follows the original code exactly, including its parameters, safety factors, and the places where it differs from the paper, until it gives the same results. Corrections are made only after that, so that every later change can be compared with a verified reference. Differences between the paper and the code were written down as they were found (Section~\ref{sec:inconsistencies}).
+
+\textit{Tools.} The original code uses JAX for automatic differentiation and CVXPY~\cite{diamond2016cvxpy} for modeling the convex subproblem. In the MATLAB version, the symbolic and automatic differentiation tool CasADi~\cite{andersson2019casadi} generates the dynamics function and its Jacobians, the modeling toolbox YALMIP~\cite{lofberg2004yalmip} builds the subproblem, and MOSEK~\cite{mosek2026} solves it (Table~\ref{tab:tools}). CasADi was preferred over deriving the Jacobians by hand, because the 15-state dynamics with the penalty terms make manual derivation error-prone. YALMIP was chosen because its syntax is very close to CVXPY, which made a line-by-line comparison possible.
+
+\begin{table}[H]
+  \caption{Tools of the original code and of the MATLAB version.}
+  \label{tab:tools}
+  \centering
+  \begin{tabular}{|l|l|l|}
+    \hline
+    \textbf{Task} & \textbf{Original code (Python)} & \textbf{This work (MATLAB R2025b)} \\ \hline
+    Dynamics and Jacobians & JAX (automatic differentiation) & CasADi (symbolic functions) \\ \hline
+    Convex subproblem model & CVXPY & YALMIP \\ \hline
+    Convex solver & MOSEK, or Clarabel without a license & MOSEK 11.2.4 \\ \hline
+    Parallel loops over intervals & \texttt{vmap}, \texttt{jit} & \texttt{for} loops \\ \hline
+  \end{tabular}
+\end{table}
+
+\textit{Step-by-step verification.} The port was divided into small steps, from the parameters and the dynamics to the full SCP loop and the final simulation. For each step, the same input was given to the MATLAB function and to the unmodified Python code, and the outputs were compared before moving on. The Python reference values were generated with the Clarabel solver~\cite{goulart2026clarabel}, the free solver used by the original code when no MOSEK license is available. Where possible, the MATLAB results were also checked by an independent route, for example the Jacobians by finite differences. The differences between the two codes were very small: below $10^{-10}$ for the dynamics, the Jacobians, and the discretization, and four to five matching significant digits for the results of the optimization solver. The tests and their results are given in Section~\ref{sec:verification}. Table~\ref{tab:steps} lists the parts of the planner in the order in which they were ported, together with the check that each part had to pass. The order follows the flow of data in the planner, so every part could be tested with inputs that had already been verified.
+
+\begin{table}[H]
+  \caption{Order of the port and the check made for each part.}
+  \label{tab:steps}
+  \centering
+  \small
+  \begin{tabular}{|p{0.4cm}|p{4.6cm}|p{8.9cm}|}
+    \hline
+    & \textbf{Part} & \textbf{Check} \\ \hline
+    1 & Parameters and helper functions & all values and the quaternion, rotation, and cross-product helpers equal to the Python values \\ \hline
+    2 & Dynamics with the penalty state & all 15 components at eight test points that activate different triggers \\ \hline
+    3 & Initial guess and scaling & scaled parameters, boundary states, and initial trajectory equal to the Python values \\ \hline
+    4 & Fourth-order Runge--Kutta (RK4) integration and multiple shooting & propagated states of all 14 intervals equal to the Python values \\ \hline
+    5 & Jacobians with CasADi & equal to the JAX Jacobians; independent check with finite differences \\ \hline
+    6 & Discretization (sensitivity equations) & interval matrices equal to the Python values; exact at the linearization point; quadratic error under perturbation \\ \hline
+    7 & Cost, constraints, and convex subproblem & solution of the first subproblem (Table~\ref{tab:firstsub}) \\ \hline
+    8 & Actual and predicted costs & both costs and the ratio $\rho$ at the first iteration equal to the Python values \\ \hline
+    9 & Prox-linear loop, two stages & iteration log and final solution (Table~\ref{tab:final}) \\ \hline
+    10 & Fine-step simulation and plots & touchdown error of the simulated trajectory \\ \hline
+  \end{tabular}
+\end{table}
+
+\textit{Documentation.} For every part, the original code was read together with the corresponding part of the paper. The places where the two do not agree were recorded with the evidence from both (Section~\ref{sec:inconsistencies}).
+
+\textit{Final check by simulation.} The optimized plan is only defined at the grid nodes. To check it, the planned controls are applied to the full nonlinear dynamics from the initial state, with fine integration steps and without resetting the state at the nodes (single shooting). The touchdown error of this simulation shows whether the plan is dynamically consistent, and the simulated trajectory is used to check the constraints between the nodes.
+
+\subsection{Analysis of The Resources for This Project}
+\textit{Manpower.} The project is an individual project, carried out by the author under the supervision of the advisor.
+
+\textit{Software.} MATLAB R2025b is the main environment. CasADi and YALMIP are free and open source. MOSEK is commercial, and a free academic license was obtained. The original Python code and its dependencies (JAX, CVXPY, Clarabel) are free and open source and were used to produce the reference values. Git and a GitHub repository were used for version control of the MATLAB code, with commits after each port step. References were managed with Zotero.
+
+Table~\ref{tab:resources} summarizes the resources.
+
+\begin{table}[H]
+  \caption{Resources used in this phase of the project.}
+  \label{tab:resources}
+  \centering
+  \small
+  \begin{tabular}{|p{3.0cm}|p{4.4cm}|p{6.3cm}|}
+    \hline
+    \textbf{Resource} & \textbf{Version or license} & \textbf{Use} \\ \hline
+    MATLAB & R2025b & main environment of the planner and of the later controller \\ \hline
+    CasADi & open source & dynamics function and Jacobians \\ \hline
+    YALMIP & open source & model of the convex subproblem \\ \hline
+    MOSEK & 11.2.4, academic license & solver of the convex subproblem \\ \hline
+    Python, JAX, CVXPY, Clarabel & open source & running the original code to produce reference values \\ \hline
+    Git and GitHub & free & version control of the MATLAB code \\ \hline
+    Zotero & free & reference management \\ \hline
+    Personal computer & Windows, x64 & all computations \\ \hline
+  \end{tabular}
+\end{table}
+
+\textit{Computing.} All computations were run on a personal computer with Windows. One full planning run of 100 SCP iterations takes about 4.3~min in MATLAB (Section~\ref{sec:convergence}). This is acceptable for development but too slow for real-time use, and reducing it is part of the next phase.
+
+\textit{Schedule.} The work of this term and the plan for the rest of the project are given in the project schedule in Appendix~\ref{app:schedule}. The planner is complete and verified, so the remaining time can be spent on the lower layer and on the closed-loop tests.
+
+% =====================================================================
+%  Sections specific to the project: 6-12 pages in total
+% =====================================================================
+\section{Problem Formulation}\label{sec:problem}
+This section summarizes the landing problem of Ref.~\cite{uzun2025ctcstc} as implemented in its code. The vehicle and mission parameters are those of the paper (Table~3 of Ref.~\cite{uzun2025ctcstc}); the full list is given in Appendix~\ref{app:specific}.
+
+\subsection{Vehicle Model and Dynamics}
+The vehicle is a rigid body with one gimbaled engine, a camera with a steerable line of sight, and aerodynamic drag. The inertial frame~$I$ has its origin at the landing site and its third axis pointing up; the body frame~$B$ has its third axis along the vehicle axis, toward the nose. The state and control vectors are
+\begin{equation}
+  \vect{x} = \big[\, m,\ \vect{r}_I^\top,\ \vect{v}_I^\top,\ \vect{q}^\top,\ \vect{\omega}_B^\top,\ y \,\big]^\top \in \mathbb{R}^{15}, \qquad
+  \vect{u} = \big[\, T,\ \delta_e,\ \phi_e,\ \delta_b,\ \phi_b \,\big]^\top \in \mathbb{R}^{5},
+  \label{eq:xu}
+\end{equation}
+where $m$ is the mass, $\vect{r}_I$ and $\vect{v}_I$ are the position and velocity in the inertial frame, $\vect{q}$ is the attitude quaternion from $I$ to $B$, $\vect{\omega}_B$ is the angular velocity in the body frame, and $y$ is the penalty state of Section~\ref{sec:ctcs}. The controls are the thrust magnitude~$T$, the gimbal angle~$\delta_e$ and its direction~$\phi_e$, and the camera boresight angle~$\delta_b$ and its direction~$\phi_b$. The dynamics are
+\begin{align}
+  \dot{m} &= -\alpha_m T, \qquad \alpha_m = \frac{1}{I_{sp}\, g_0}, \label{eq:mass}\\
+  \dot{\vect{r}}_I &= \vect{v}_I, \label{eq:pos}\\
+  \dot{\vect{v}}_I &= \frac{1}{m}\, \vect{C}_{I\leftarrow B}(\vect{q})\, \big(\vect{T}_B + \vect{A}_B\big) + \vect{g}_I, \label{eq:vel}\\
+  \dot{\vect{q}} &= \tfrac{1}{2}\, \vect{\Omega}(\vect{\omega}_B)\, \vect{q}, \label{eq:quat}\\
+  \dot{\vect{\omega}}_B &= \vect{J}_B^{-1}\big( \vect{r}_{T} \times \vect{T}_B + \vect{r}_{cp} \times \vect{A}_B - \vect{\omega}_B \times \vect{J}_B\, \vect{\omega}_B \big), \label{eq:omega}
+\end{align}
+with the thrust vector and the aerodynamic force in the body frame
+\begin{equation}
+  \vect{T}_B = T \begin{bmatrix} \sin\delta_e \cos\phi_e \\ \sin\delta_e \sin\phi_e \\ \cos\delta_e \end{bmatrix}, \qquad
+  \vect{A}_B = -\tfrac{1}{2}\, \rho\, S_A\, \|\vect{v}_I\|\, \vect{C}_A\, \vect{C}_{B\leftarrow I}(\vect{q})\, \vect{v}_I .
+  \label{eq:forces}
+\end{equation}
+Here $\vect{g}_I = [0, 0, -g_0]^\top$, $\vect{C}_{B\leftarrow I}$ is the rotation matrix of the quaternion, $\vect{\Omega}$ is the quaternion rate matrix, $\vect{C}_A$ is the diagonal matrix of drag coefficients, and $S_A$ is the reference area. The inertia matrix scales with the mass, $\vect{J}_B = m\, \mathrm{diag}(60, 60, 1.5)~\mathrm{m}^2$. The vectors $\vect{r}_{T} = [0, 0, -14]^\top$~m and $\vect{r}_{cp} = [0, 0, 3]^\top$~m give the positions of the engine and of the center of pressure relative to the center of mass; both are fixed, so the center of mass does not move as propellant is used. The vehicle starts at 500~m altitude, 283~m from the target horizontally, falling at 50~m/s and lying horizontally (tilt angle 90~deg), with a wet mass of 100\,000~kg and 15\,000~kg of usable propellant. It must reach the target upright, without rotation, with a vertical speed of 5~m/s.
+
+\subsection{Objective Function}
+In the paper and in the original code, the objective is the flight time. The flight time is not fixed: the time grid has $K = 15$ nodes, and the duration~$\sigma_k$ of each of the $K-1 = 14$ intervals is a decision variable, so $t_f = \sum_k \sigma_k$. In the MATLAB version, the objective was made selectable:
+\begin{equation}
+  J_{\mathrm{time}} = w_\sigma \frac{\sum_{k=1}^{K-1} \sigma_k}{t_{\mathrm{ref}}}, \qquad
+  J_{\mathrm{fuel}} = w_m \frac{m_{\mathrm{wet}} - m_K}{m_{\mathrm{wet}} - m_{\mathrm{dry}}}, \qquad
+  J_{\mathrm{mixed}} = J_{\mathrm{time}} + J_{\mathrm{fuel}},
+  \label{eq:cost}
+\end{equation}
+where $t_{\mathrm{ref}} = 21$~s is the flight time of the initial guess, $m_K$ is the final mass, and $w_\sigma = w_m = 150$. All results in this report use $J_{\mathrm{time}}$, as in the original code. The fuel and mixed options are prepared for the next phase; minimum fuel is the usual criterion of the convex guidance literature~\cite{acikmese2007convex}.
+
+\subsection{Constraints and State-Triggered Constraints}
+\textit{Always-active constraints.} The following constraints hold during the whole flight: the mass stays above the dry mass; the thrust is between 0.88 and 6.6~MN; the gimbal angle is at most 10~deg and the boresight angle at most 20~deg; the tilt angle~$\theta$ between the vehicle axis and the vertical is at most 90~deg, with $\cos\theta = 1 - 2(q_2^2 + q_3^2)$; the angular rate is at most 90~deg/s; and the vehicle stays inside a glideslope cone with a half-angle of 35~deg from the vertical, centered on the landing site.
+
+\textit{Triggered constraints.} The triggered constraints of the paper are listed in Table~\ref{tab:stc}. In words, they say: close to the ground, the vehicle must be slow, upright, nearly centered over the target, and must not rotate or tilt its engine much; within 200~m altitude, the camera must see the landing site; and the allowed thrust range depends on whether the vehicle is still fast or tilted, or already slow and upright. The code adds safety margins to most of these values and switches some of them on earlier (last column of Table~\ref{tab:stc}).
+
+\begin{table}[H]
+  \caption{Compound state-triggered constraints: paper values and the values used in the code.}
+  \label{tab:stc}
+  \centering
+  \small
+  \begin{tabular}{|p{3.6cm}|p{4.9cm}|p{4.9cm}|}
+    \hline
+    \textbf{Trigger (if \ldots)} & \textbf{Constraint (then \ldots), paper} & \textbf{Used in the code} \\ \hline
+    altitude $< 100$~m & gimbal $\le 1$~deg, tilt $\le 5$~deg, glideslope cone $\le 5$~deg & tilt $\le 4.6$~deg; cone only between 2 and 100~m, and widened to 11.8~deg (item B5 in Table~\ref{tab:inconsistencies}) \\ \hline
+    altitude $< 100$~m & speed $\le 20$~m/s, angular rate $\le 2.5$~deg/s & trigger at 110~m; speed $\le 19$~m/s, rate $\le 2.475$~deg/s \\ \hline
+    altitude $< 200$~m & line-of-sight angle to the target $\le 5$~deg & trigger at 220~m, off below 2~m; angle $\le 4.9$~deg \\ \hline
+    speed $< 35$~m/s \textbf{and} tilt $< 60$~deg & $0.88 \le T \le 2.2$~MN & same \\ \hline
+    speed $> 35$~m/s \textbf{or} tilt $> 60$~deg & $2.64 \le T \le 6.6$~MN & $2.69 \le T \le 6.6$~MN \\ \hline
+  \end{tabular}
+\end{table}
+
+\textit{How a triggered constraint is written in the code.} A convex solver cannot handle an if--then rule directly, so the code writes each rule as a nonnegative penalty term, which is added to the penalty state of Section~\ref{sec:ctcs}. The simplest example is the tilt rule ``if the altitude is below 100~m, the tilt angle must be at most 4.6~deg'':
+\begin{equation}
+  h_{\mathrm{tilt}} =
+  \underbrace{w_1 \max(0,\, 100 - h)^2}_{\text{trigger: below 100 m}} \cdot
+  \underbrace{w_2 \max\Big(0,\, \sin\frac{\theta}{2} - \sin\frac{4.6^\circ}{2}\Big)^2}_{\text{constraint: tilt above 4.6 deg}},
+  \label{eq:stc}
+\end{equation}
+with $w_1 = 100$ and $w_2 = 1000$. In the code, both altitudes are in the scaled units of Section~\ref{sec:scp}, and $\sin(\theta/2)$ is computed from the quaternion as $\sqrt{q_2^2 + q_3^2}$. Above 100~m the first factor is zero, so the term is zero whatever the tilt. Below 100~m the second factor is zero as long as the tilt is at most 4.6~deg. The term is positive only when the vehicle is below 100~m \textit{and} tilted more than 4.6~deg. The other rules of Table~\ref{tab:stc} are written in the same way: two conditions joined by \textit{and} are multiplied, and two joined by \textit{or} are added. Two properties of this form are important for the results. First, the term grows with the square of the violation, so a small violation costs very little. Second, just below the trigger altitude the first factor is small, so a violation there is multiplied by a small number.
+
+% =====================================================================
+\section{Solution Method: Sequential Convex Programming}\label{sec:scp}
+
+\subsection{Continuous-Time Constraint Satisfaction}\label{sec:ctcs}
+All constraint penalties are collected in the 15th state, the penalty state~$y$:
+\begin{equation}
+  \dot{y} = \sum_i w_i \max\big(0,\, g_i(\vect{x}, \vect{u})\big)^2 + \sum_j h_{\mathrm{stc},j}(\vect{x}, \vect{u}), \qquad
+  y_{k+1} - y_k \le \beta, \quad k = 1, \ldots, K-1,
+  \label{eq:ctcs}
+\end{equation}
+where the first sum contains the always-active state constraints, written as $g_i \le 0$ (tilt, angular rate, and glideslope), and the second the triggered constraints of Table~\ref{tab:stc}, each written as in Eq.~\eqref{eq:stc}. The penalties are never negative, so $y$ can only stay constant or grow. If $y$ does not grow over an interval, no constraint is violated anywhere in that interval, not only at the nodes~\cite{elango2025continuous}. The code allows a small growth of $\beta = 10^{-4}$ per interval. The control limits are imposed at the nodes; since the controls change linearly between the nodes, they also hold between them.
+
+\subsection{Discretization}
+The time grid has $K = 15$ nodes, and the duration $\sigma_k$ of each interval is a decision variable between 0.75 and 15~s. The controls change linearly between the nodes. Each interval is integrated from its own start node (multiple shooting) with a fourth-order Runge--Kutta (RK4) method. Around the current trajectory, the dynamics of each interval are linearized:
+\begin{equation}
+  \vect{x}_{k+1} = \vect{A}_k \vect{x}_k + \vect{B}_k^- \vect{u}_k + \vect{B}_k^+ \vect{u}_{k+1} + \vect{S}_k \sigma_k + \vect{z}_k + \vect{\nu}_k ,
+  \label{eq:lin}
+\end{equation}
+where $\vect{\nu}_k$ is a virtual control that keeps the subproblem feasible and is heavily penalized. The matrices are found by integrating, along each interval, the state together with its derivatives with respect to the state, the controls, and $\sigma_k$, using the Jacobians from CasADi. Lengths are scaled by $L = 574.46$~m, masses by $M = 100\,000$~kg, and forces by $ML$; time is not scaled.
+
+\subsection{Convex Subproblem}
+Each iteration solves the following problem around the current trajectory $(\bar{\vect{x}}, \bar{\vect{u}}, \bar{\sigma})$:
+\begin{equation}
+  \min_{\vect{x}, \vect{u}, \sigma, \vect{\nu}}\;
+  J_{\mathrm{time}}(\sigma) + w_\nu \sum_{k} \|\vect{\nu}_k\|_1
+  + w_{tr} \Big( \sum_k \|\vect{x}_k - \bar{\vect{x}}_k\|_2^2 + \sum_k \|\vect{u}_k - \bar{\vect{u}}_k\|_2^2 + \sum_k \Big(\frac{w_{ds}(\sigma_k - \bar{\sigma}_k)}{t_{\mathrm{ref}}}\Big)^2 \Big)
+  \label{eq:subproblem}
+\end{equation}
+subject to Eq.~\eqref{eq:lin}, the initial state, the final position, velocity, attitude, and angular rate, the penalty limit of Eq.~\eqref{eq:ctcs}, and the limits on mass, thrust, gimbal angle, boresight angle, and $\sigma_k$. The second term penalizes the virtual controls. The last term keeps the new solution close to the current one (trust region); its weight $w_{tr}$ starts at 4096. The subproblem is a convex quadratic program with 524 unknowns, solved with MOSEK.
+
+\subsection{Prox-Linear Iterations}
+After each subproblem, the new trajectory is propagated with the nonlinear dynamics. The decrease of the cost computed in this way is compared with the decrease predicted by the subproblem:
+\begin{equation}
+  \rho = \frac{\text{actual improvement}}{\text{predicted improvement}} .
+  \label{eq:rho}
+\end{equation}
+A value of $\rho$ close to 1 means that the linear model was accurate. In the adaptive mode (Algorithm~1 of Ref.~\cite{uzun2025ctcstc}, as implemented in the code), a step with $\rho \le 0.01$ is rejected; otherwise it is accepted. The trust region weight is doubled when $\rho < 0.1$ and halved when $\rho \ge 0.8$. In this mode, the iterations also stop when the predicted improvement drops below $10^{-4}$. As in the original code, the planner runs 85 iterations with a constant weight, in which every step is accepted, and then 15 adaptive iterations. Figure~\ref{fig:scp} shows the loop.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  node distance=0.42cm,
+  blk/.style={draw, rounded corners=2pt, align=center, text width=7.2cm, minimum height=0.75cm, font=\small},
+  dec/.style={draw, diamond, aspect=2.6, align=center, inner sep=1pt, font=\small},
+  arr/.style={-{Stealth[length=2mm]}, thick}]
+  \node[blk] (init) {Initial guess: straight line between the boundary states, $T = 4.62$~MN, $\sigma_k = 1.5$~s};
+  \node[blk, below=of init] (disc) {Linearize and discretize around the current trajectory\\ ($\vect{A}_k, \vect{B}_k^\pm, \vect{S}_k, \vect{z}_k$ with CasADi Jacobians and RK4)};
+  \node[blk, below=of disc] (solve) {Solve the convex subproblem, Eq.~\eqref{eq:subproblem} (YALMIP and MOSEK)};
+  \node[blk, below=of solve] (eval) {Propagate the new trajectory with RK4; compute the actual and predicted improvements and $\rho$};
+  \node[dec, below=0.5cm of eval] (stop) {predicted improvement\\ $< 10^{-4}$?};
+  \node[blk, text width=2.4cm, right=0.7cm of stop] (end) {Stop: plan ready};
+  \node[dec, below=0.5cm of stop] (acc) {$\rho > 0.01$?};
+  \node[blk, text width=3.9cm, left=0.9cm of acc] (rej) {Reject the step,\\ double $w_{tr}$};
+  \node[blk, text width=4.2cm, right=0.9cm of acc] (upd) {Accept the step,\\ update $w_{tr}$ with $\rho$};
+  \draw[arr] (init) -- (disc); \draw[arr] (disc) -- (solve); \draw[arr] (solve) -- (eval); \draw[arr] (eval) -- (stop);
+  \draw[arr] (stop) -- node[above, font=\small] {yes} (end);
+  \draw[arr] (stop) -- node[right, font=\small] {no} (acc);
+  \draw[arr] (acc) -- node[above, font=\small] {no} (rej);
+  \draw[arr] (acc) -- node[above, font=\small] {yes} (upd);
+  \draw[arr] (rej.north) |- (solve.west);
+  \draw[arr] (upd.east) -- ++(0.45,0) |- (disc.east);
+\end{tikzpicture}
+\caption{Prox-linear loop of the planner in the adaptive mode (in the constant-weight stage, every step is accepted).}
+\label{fig:scp}
+\end{figure}
+
+% =====================================================================
+\section{MATLAB Implementation and Verification}\label{sec:matlab}
+
+\subsection{Porting Approach}
+The port was written step by step and line by line. For each function, the Python cell was first studied until every operation was understood, and only then the MATLAB equivalent was written and tested. Some differences between the two languages caused most of the difficulties, and they were handled with fixed rules (Table~\ref{tab:rules}). Two of them can silently give wrong results: Python reshapes arrays row by row whereas MATLAB does it column by column, which matters when the discretization matrices are packed into one long vector; and a square YALMIP variable is symmetric unless it is declared \texttt{'full'}, which would have coupled $\vect{X}(1,2)$ and $\vect{X}(2,1)$ because the state matrix happens to be $15 \times 15$.
+
+\begin{table}[H]
+  \caption{Main translation rules between the original code and the MATLAB version.}
+  \label{tab:rules}
+  \centering
+  \small
+  \begin{tabular}{|l|l|l|}
+    \hline
+    \textbf{Python / JAX / CVXPY} & \textbf{MATLAB} & \textbf{Note} \\ \hline
+    \texttt{x[0]}, \texttt{x[7:11]} & \texttt{x(1)}, \texttt{x(8:11)} & indices start at 1; the end index is included \\ \hline
+    dictionary \texttt{params['T\_max']} & structure \texttt{params.T\_max} & same field names \\ \hline
+    \texttt{jacfwd(f)} & CasADi \texttt{jacobian}, \texttt{Function} & symbolic, evaluated numerically \\ \hline
+    \texttt{cp.Variable((n, K))} & \texttt{sdpvar(n, K, 'full')} & \texttt{'full'} prevents a symmetric matrix \\ \hline
+    \texttt{reshape(n, n)} (row order) & \texttt{reshape(v, n, n)} (column order) & packing of the sensitivity matrices \\ \hline
+    \texttt{vmap}, \texttt{lax.scan} & \texttt{for} loops & intervals are independent \\ \hline
+    \texttt{solve(solver='MOSEK')} & \texttt{optimize(..., 'solver', 'mosek')} & status in \texttt{sol.problem} \\ \hline
+  \end{tabular}
+\end{table}
+
+\subsection{Code Structure}
+The MATLAB planner consists of 27 functions in six groups (Table~\ref{tab:structure}). The main script \texttt{main\_rl} loads the parameters, builds the initial guess, scales the problem, creates the CasADi functions, runs the two SCP stages, simulates the result, and plots it. The vehicle-specific parts (dynamics, cost, and constraints) are separate from the general SCP parts and are passed to the loop as function handles. This separation will make it possible to change the vehicle model or the objective without touching the algorithm.
+
+\begin{table}[H]
+  \caption{Structure of the MATLAB planner.}
+  \label{tab:structure}
+  \centering
+  \small
+  \begin{tabular}{|p{2.9cm}|p{5.6cm}|p{5.2cm}|}
+    \hline
+    \textbf{Group} & \textbf{Functions} & \textbf{Task} \\ \hline
+    Problem setup & \texttt{rl\_params\_fcn}, \texttt{euler\_to\_quat}, \texttt{initialize\_trajectory}, \texttt{rl\_scale\_params} & parameters, boundary states, initial guess, scaling \\ \hline
+    Dynamics and derivatives & \texttt{dynamics}, \texttt{CBI\_fcn}, \texttt{omega}, \texttt{skew}, \texttt{rl\_dynamics} & Eqs.~\eqref{eq:mass}--\eqref{eq:forces} and the penalty state; CasADi functions for $\vect{f}$ and its Jacobians \\ \hline
+    Integration and discretization & \texttt{rk4}, \texttt{dxdt}, \texttt{integrate\_multiple}, \texttt{dVdt}, \texttt{calculate\_discretization} & RK4 with first-order hold, multiple shooting, Eq.~\eqref{eq:lin} \\ \hline
+    Convex subproblem & \texttt{rl\_cost\_fcn}, \texttt{rl\_cons\_fcn}, \texttt{solve\_convex\_problem} & selectable cost, constraints, YALMIP model, MOSEK call \\ \hline
+    SCP loop & \texttt{prox\_linear}, \texttt{scp\_non\_linear\_cost}, \texttt{dict\_append}, \texttt{print\_ite}, \texttt{main\_rl} & iterations, $\rho$, trust region update, log, two-stage run \\ \hline
+    Simulation and output & \texttt{integrate\_dynamics}, \texttt{run\_simulation}, \texttt{rl\_unscale\_results}, \texttt{rl\_plot}, \texttt{rl\_animate} & fine-step simulation, physical units, plots, animation \\ \hline
+  \end{tabular}
+\end{table}
+
+\subsection{Step-by-Step Verification}\label{sec:verification}
+Each group was tested against the original code before the next one was started. The main tests were the following.
+\begin{enumerate}
+  \item \textit{Dynamics.} All 15 components of $\vect{f}(\vect{x}, \vect{u})$, including the penalty state, were compared with the Python values at eight test points. The points were chosen to activate different triggers: above 220~m, between 200 and 220~m, between 100 and 110~m, below 2~m, inside and outside the narrow cone, and in both thrust bands. The largest relative difference was required to be below $10^{-12}$.
+  \item \textit{Jacobians.} The CasADi Jacobians were compared with the JAX Jacobians (relative difference below $10^{-12}$) and, independently, with finite differences (below $10^{-6}$).
+  \item \textit{Discretization.} The matrices of Eq.~\eqref{eq:lin} for all 14 intervals were compared with the Python output (below $10^{-10}$). In addition, Eq.~\eqref{eq:lin} must reproduce the propagated state exactly at the linearization point, and the error of the linear model must shrink quadratically when the trajectory is perturbed by smaller amounts. Each step was accepted only after its checks were passed.
+  \item \textit{First subproblem.} The first convex subproblem, solved from the initial guess, was compared with the Python solution (Table~\ref{tab:firstsub}). All quantities agree to four or five digits, except the thrust at the last node, which differs by 0.14\%. This difference was attributed to the two interior-point solvers and their default tolerances.
+  \item \textit{Full planner.} The two-stage SCP run was compared with the Python run (Table~\ref{tab:final}).
+\end{enumerate}
+
+\begin{table}[H]
+  \caption{Solution of the first convex subproblem.}
+  \label{tab:firstsub}
+  \centering
+  \begin{tabular}{|l|r|r|}
+    \hline
+    \textbf{Quantity} & \textbf{MATLAB (MOSEK)} & \textbf{Python (Clarabel)} \\ \hline
+    Flight time, s & 20.3268 & 20.3267 \\ \hline
+    Final mass, kg & 94\,836 & 94\,836.6 \\ \hline
+    Thrust at the first node, MN & 0.8800 & 0.8800 \\ \hline
+    Thrust at the last node, MN & 1.5024 & 1.5003 \\ \hline
+    Sum of the virtual controls (scaled) & 0.4544 & 0.45437 \\ \hline
+    Subproblem cost & 6560.4 & 6560.31 \\ \hline
+  \end{tabular}
+\end{table}
+
+\begin{table}[H]
+  \caption{Final results of the planner (stage 1: 85 iterations with constant weight; stage 2: 15 adaptive iterations).}
+  \label{tab:final}
+  \centering
+  \begin{tabular}{|l|r|r|r|}
+    \hline
+    \textbf{Quantity} & \textbf{MATLAB (MOSEK)} & \textbf{Python (Clarabel)} & \textbf{Difference} \\ \hline
+    Stage 1, flight time, s & 22.7803 & 22.7178 & $+0.27\%$ \\ \hline
+    Stage 1, final mass, kg & 90\,337.51 & 90\,323.79 & $+0.02\%$ \\ \hline
+    Stage 2, flight time, s & 22.6547 & 22.5940 & $+0.27\%$ \\ \hline
+    Stage 2, final mass, kg & 90\,368.18 & 90\,352.57 & $+0.02\%$ \\ \hline
+  \end{tabular}
+\end{table}
+
+The first six iterations of the two codes agree to all printed digits. The difference appears in iterations 7 to 46 of the constant-weight stage. In this part of the run, the accuracy ratio is negative in 13 iterations, that is, the nonlinear cost increases although the linear model predicted a decrease; in the constant-weight mode these steps are still accepted. In such a sensitive phase, the small differences between the two solvers grow, and after it the difference stays constant. The stored output of the original notebook, computed with MOSEK, ends at about 22.63~s, between the two values of Table~\ref{tab:final}. The 0.3\% difference is therefore of the same size as the effect of the solver choice within the original code itself. In the adaptive stage, both codes behave the same: all 15 steps are accepted in both codes (in MATLAB with $\rho$ between 0.64 and 0.79), and the flight time decreases by 0.13~s in MATLAB and 0.12~s in Python. Neither run reaches the stopping threshold, which is a property of the original settings and not of the port (Section~\ref{sec:convergence}).
+
+\subsection{Convergence and Computation Time}\label{sec:convergence}
+Figure~\ref{fig:convergence} shows the iterations of the MATLAB run. The defect in Fig.~\ref{fig:convergence}b is the gap, at each node, between the planned state and the state reached by integrating the dynamics (RK4) from the previous node; the plotted penalty is the sum of these gaps multiplied by $w_\nu = 10^{4}$. The planner starts from the initial guess with a flight time of 21~s. In about the first 50 iterations, the defect penalty drops from $1.2 \times 10^{7}$ to about 0.05. Over the same iterations, after a small drop to 20.1~s, the flight time rises to 23.1~s: the planner first makes the trajectory dynamically feasible, which needs a longer flight, and only then shortens it. The peaks in Fig.~\ref{fig:convergence}b are the 13 steps with negative $\rho$ described in Section~\ref{sec:verification}; in these steps the defects grow, but the steps are accepted because the weight is constant. After iteration 50, the flight time decreases by about 0.009~s per iteration in both stages.
+
+The stopping test is used only in the adaptive stage; the constant-weight stage always runs all 85 iterations. In the adaptive stage, the predicted improvement stays at about 0.08, far above the threshold of $10^{-4}$ (Fig.~\ref{fig:convergence}c). The reason is that $\rho$ is always between 0.64 and 0.79, so the trust region weight stays at 4096. The steps therefore stay small, and each step still shortens the flight a little. The run ends at its iteration limit, both in MATLAB and in the original code. The number of iterations in each stage and the stopping threshold will be set in the next phase.
+
+One iteration took 2.8~s on average in the first stage (0.76~s for the discretization and 2.0~s for the subproblem) and 1.4~s in the second stage (0.69~s and 0.68~s), which gives 260~s for the whole run. In the first stage, the subproblem time grows from about 1~s to 3~s; in the second stage it is again about 0.7~s. The reason for this has not been found yet.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{fig_convergence.pdf}
+  \caption{Planner iterations (blue: constant weight, orange: adaptive weight): a) flight time, b) defect penalty, c) predicted improvement and the stopping threshold, which is used only in the adaptive stage.}
+  \label{fig:convergence}
+\end{figure}
+
+\subsection{Inconsistencies Between the Paper and the Code}\label{sec:inconsistencies}
+Thirteen differences were found: five errors or unclear points in the paper itself, seven places where the code departs from the paper, and one misleading comment in the code. Each one has a short code: A1--A5 are errors in the paper, B1--B7 are places where the code departs from the paper, and C1 is the comment in the code. The most important ones are listed in Table~\ref{tab:inconsistencies}; the full list is in Appendix~\ref{app:specific}. They will be reported to the authors. Following the rule of Section~\ref{sec:methods}, the MATLAB version follows the code in all of them for now.
+
+\begin{table}[H]
+  \caption{Most important differences between the paper and its code.}
+  \label{tab:inconsistencies}
+  \centering
+  \small
+  \begin{tabular}{|p{0.6cm}|p{3.3cm}|p{4.4cm}|p{5.2cm}|}
+    \hline
+    \textbf{Item} & \textbf{Topic} & \textbf{Paper} & \textbf{Code, and its effect} \\ \hline
+    A1 & Initial quaternion (Table~3) & $(\sqrt2, \sqrt2, 0, 0)$, length 2: not a unit quaternion & $(0.7071, 0.7071, 0, 0)$; typing error in the paper \\ \hline
+    A2 & Unit of $\delta^{stc}$ (Table~3) & 1~deg/s & used as an angle, 1~deg; typing error in the paper \\ \hline
+    A3 & Definition of the glideslope angle & formula measures the angle from the ground; then the 5~deg rule is looser than 35~deg & angle from the vertical ($90^\circ - \gamma$); the formula should use $\cot\gamma$ or say so \\ \hline
+    B1 & Thrust of the initial guess & middle of the narrow band, 1.54~MN & middle of the wide band, 4.62~MN \\ \hline
+    B2 & Trigger altitudes & 100~m and 200~m & 110~m and 220~m (factor 1.1); the cone and line-of-sight rules end at 2~m \\ \hline
+    B5 & Margin of the narrow cone & -- & $0.92 \times 85^\circ$ is applied to the angle from the ground, which widens the cone from 5 to 11.8~deg instead of narrowing it; a consistent margin is $90^\circ - 0.92 \times 5^\circ$ \\ \hline
+    C1 & Comment of $\vect{r}_{cp}$ & -- & ``distance between the center of pressure and the engine,'' but used as the vector from the center of mass; the code is right, the comment is not \\ \hline
+  \end{tabular}
+\end{table}
+
+% =====================================================================
+\section{Results and Conclusion}\label{sec:results}
+% 2-3 pages
+\subsection{Results}
+\textit{Landing trajectory.} Figure~\ref{fig:trajectory} shows the planned landing. The vehicle starts 500~m above the ground in a horizontal position. It first turns upright, then moves sideways toward the target, and descends almost vertically above the target in the last part of the flight. It touches down on the target at 5~m/s after 22.65~s and uses about 9.6~t of its 15~t of propellant. A fine-step simulation of the planned controls follows the planned trajectory closely and lands less than 1~mm from the target.
+
+\begin{figure}[tb]
+  \centering
+  \includegraphics[width=\textwidth]{fig_trajectory.pdf}
+  \caption{Landing trajectory: a) three-dimensional view with the vehicle axis (black) and the thrust direction (orange) at the nodes; b) altitude versus horizontal distance with the glideslope cones.}
+  \label{fig:trajectory}
+\end{figure}
+
+\textit{Constraints.} Figure~\ref{fig:histories} shows the main quantities over time with their limits, and Table~\ref{tab:check} compares each limit with its largest value on the trajectory. The triggers switch on in the same order as in the paper, at somewhat different times. All always-active constraints are met, and so are the triggered tilt and glideslope constraints; the narrow glideslope cone is met even with the 5~deg of the paper, although the code widens it to 11.8~deg (item B5 in Table~\ref{tab:inconsistencies}). Five triggered constraints are exceeded slightly for a short time: the speed, the angular rate, the gimbal angle, the line-of-sight angle, and the thrust band (the last two rows of Table~\ref{tab:check}). Most of them happen close to the moment when a trigger switches on or off.
+
+These violations are allowed by the formulation in the code. Each constraint is turned into a penalty, and the penalty may grow by a small amount $\beta$ in each interval (Section~\ref{sec:ctcs}). A small violation therefore costs very little, especially close to a trigger switch, where the trigger factor in Eq.~\eqref{eq:stc} is still small. In 6 of the 14 intervals the trajectory uses almost all of this allowance. The violations are therefore not an error of the port. For the thesis, they show that $\beta$, the weights, and the trigger margins must be chosen with the physical limits in mind.
+
+\begin{figure}[tb]
+  \centering
+  \includegraphics[width=\textwidth]{fig_histories.pdf}
+  \caption{Time histories of a) altitude, b) speed, c) tilt angle, d) thrust, e) gimbal angle, and f) line-of-sight angle; circles mark the nodes.}
+  \label{fig:histories}
+\end{figure}
+
+\begin{table}[H]
+  \caption{Constraints and their largest values on the simulated trajectory.}
+  \label{tab:check}
+  \centering
+  \small
+  \begin{tabular}{|l|l|r|r|c|}
+    \hline
+    \textbf{Constraint} & \textbf{Active} & \textbf{Limit (code)} & \textbf{Largest value} & \textbf{Met} \\ \hline
+    Thrust & always & 0.88--6.6~MN & 0.88--2.97~MN & yes \\ \hline
+    Gimbal angle & always & 10~deg & 10.0~deg & yes \\ \hline
+    Boresight angle & always & 20~deg & 19.7~deg & yes \\ \hline
+    Angular rate & always & 90~deg/s & 49.3~deg/s & yes \\ \hline
+    Glideslope (from vertical) & always & 35~deg & 31.9~deg & yes \\ \hline
+    Tilt angle & below 100~m & 4.6~deg & 4.49~deg & yes \\ \hline
+    Narrow cone (from vertical) & 2--100~m & 11.8~deg & 4.11~deg & yes \\ \hline
+    Gimbal angle & below 100~m & 1~deg & 1.09~deg & no \\ \hline
+    Speed & below 110~m & 19~m/s & 21.46~m/s & no \\ \hline
+    Angular rate & below 110~m & 2.475~deg/s & 2.51~deg/s & no \\ \hline
+    Line-of-sight angle & 2--220~m & 4.9~deg & 9.96~deg & no \\ \hline
+    Thrust, slow and upright & see Table~\ref{tab:stc} & 0.88--2.2~MN & up to 2.40~MN & no \\ \hline
+    Thrust, fast or tilted & see Table~\ref{tab:stc} & 2.69--6.6~MN & down to 0.91~MN & no \\ \hline
+  \end{tabular}
+\end{table}
+
+
+\subsection{Conclusion and Future Work}
+The upper layer of the planned hierarchical controller is now available in MATLAB and verified. The CT-cSTC planner was ported function by function and checked at every step against the original Python code. The final MATLAB plan differs from the Python result by 0.3\% in flight time and 0.02\% in final mass, which is the same size as the effect of changing the solver in the original code. A fine-step simulation shows that the planned controls bring the vehicle to the target. During the port, thirteen differences between the paper and its code were found and documented, and the objective function was made selectable.
+
+The results also show what needs work next. The triggered constraints can be exceeded slightly for a short time. With the original settings, the run ends at its iteration limit before the stopping test is met. One planning run takes about 4~min, which is far too slow for replanning every 1 to 2~s. The next steps are the following.
+\begin{enumerate}
+  \item \textit{Lower-layer tracking MPC.} Build a tracking MPC with a horizon of 1 to 2~s and steps of about 0.1~s, using the planned trajectory as the reference and a linear model from the same CasADi Jacobians. Test it first without disturbances, then with disturbances, first with one plan and then with periodic replanning by the upper layer (Fig.~\ref{fig:architecture}).
+  \item \textit{Planner settings.} Set the number of constant- and adaptive-weight iterations and the stopping threshold, so that the run is not longer than needed. Study the tolerance $\beta$ and the weights, and their effect on the short constraint violations. Find why the subproblem time grows during the run, reuse the YALMIP model between iterations instead of rebuilding it, and shorten the run with a warm start from the previous plan.
+  \item \textit{Corrections and constraints.} Correct the margin of the narrow cone (item B5 in Table~\ref{tab:inconsistencies}) and add a limit on the gimbal rate, which neither the paper nor the code includes.
+  \item \textit{Objective and vehicle model.} Test the minimum-fuel and mixed objectives of Eq.~\eqref{eq:cost}. Add a center of mass that moves as propellant is used and a dual-nozzle engine structure, as in the Angara rocket, and revisit the scaling (for example, by adding a time scale).
+\end{enumerate}
+
+% =====================================================================
+\bibliographystyle{itu-aiaa}
+\bibliography{references}
+
+% =====================================================================
+\appendicessection
+\appendixpart{Project Schedule}\label{app:schedule}
+Table~\ref{tab:schedule} shows the work done (dark cells) and the planned work (light cells) by month.
+
+\newcommand{\done}{\cellcolor{blue!45}}
+\newcommand{\plnd}{\cellcolor{blue!15}}
+\begin{table}[H]
+  \caption{Project schedule.}
+  \label{tab:schedule}
+  \centering
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{|p{6.4cm}|c|c|c|c|c|c|c|c|}
+    \hline
+    \multirow{2}{*}{\textbf{Work package}} & \multicolumn{7}{c|}{\textbf{2026}} & \textbf{2027} \\ \cline{2-9}
+     & Jun & Jul & Aug & Sep & Oct & Nov & Dec & Jan \\ \hline
+    Reference management and literature review & \done & \done & \done & \done & \done & \done & \plnd & \plnd \\ \hline
+    Analysis of the convex MPC landing paper~\cite{wang2018convex} & & & \done & \done & & & & \\ \hline
+    Study of the CT-cSTC paper and code & & & & \done & \done & & & \\ \hline
+    MATLAB port, parts 1 to 7 of Table~\ref{tab:steps} & & & & & \done & \done & & \\ \hline
+    MATLAB port, parts 8 to 10 of Table~\ref{tab:steps} & & & & & & \done & & \\ \hline
+    Verification against the Python code & & & & & \done & \done & & \\ \hline
+    Interim report (UZB 4902E) & & & & & & & \done & \\ \hline
+    Lower-layer tracking MPC, without disturbances & & & & & & & \plnd & \plnd \\ \hline
+    Disturbances and replanning (closed loop) & & & & & & & & \plnd \\ \hline
+    Planner settings and corrections (cone margin, gimbal rate) & & & & & & & \plnd & \plnd \\ \hline
+    Final report (UZB 4902E) & & & & & & & & \plnd \\ \hline
+  \end{tabular}
+\end{table}
+
+\appendixpart{Statement of Ethics}\label{app:ethics}
+I declare that this report and the work described in it are my own and were carried out under the supervision of my advisor. The work builds on the paper of Uzun, A\c{c}{\i}kme\c{s}e, and Carson and on its openly published Python code, which is distributed under the MIT license; the parts of the work that are based on this code are stated in the report, and all sources are cited. The MATLAB code was written by me, following the original code. An AI assistant (Claude, Anthropic) was used to explain the original code, to check my MATLAB code against the Python reference values, and to help draft and format this report; I reviewed and take responsibility for all of the content. The numerical results in this report were produced by my MATLAB code and were not altered.
+
+\vspace{0.5in}
+\noindent\begin{tabular}{@{}l@{}}
+\rule{2.2in}{0.4pt}\\
+\"Omer Tar{\i}k Karaca\\
+Date:
+\end{tabular}
+
+\appendixpart{Appendices Specific to The Project}\label{app:specific}
+\subsubsection{Parameters}
+Table~\ref{tab:params} lists the parameters of the vehicle, the mission, and the planner. The first group is from Table~3 of Ref.~\cite{uzun2025ctcstc}; the second group exists only in the code.
+
+\begin{table}[H]
+  \caption{Parameters of the vehicle, the mission, and the planner.}
+  \label{tab:params}
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{|l|l||l|l|}
+    \hline
+    \multicolumn{4}{|l|}{\textbf{Paper (Table 3 of Ref.~\cite{uzun2025ctcstc})}} \\ \hline
+    $g_0$, $\rho$, $I_{sp}$ & 9.806~m/s$^2$, 1.225~kg/m$^3$, 330~s & $m_{\mathrm{wet}}$, $m_{\mathrm{dry}}$ & 100\,000~kg, 85\,000~kg \\ \hline
+    $\vect{J}_B$ & $m\,\mathrm{diag}(60, 60, 1.5)$~kg\,m$^2$ & $\vect{C}_A$, $S_A$ & $\mathrm{diag}(0.4068, 0.4068, 0.0522)$, 545~m$^2$ \\ \hline
+    $\vect{r}_{T}$, $\vect{r}_{cp}$ & $(0, 0, -14)$~m, $(0, 0, 3)$~m & $K$ & 15 \\ \hline
+    $\vect{r}_{I,0}$, $\vect{r}_{I,f}$ & $(200, 200, 500)$~m, $(0, 0, 0)$~m & $\vect{v}_{I,0}$, $\vect{v}_{I,f}$ & $(0, 0, -50)$~m/s, $(0, 0, -5)$~m/s \\ \hline
+    attitude, initial and final & horizontal, upright & $\vect{\omega}_{B,0}$, $\vect{\omega}_{B,f}$ & 0~deg/s \\ \hline
+    $\omega_{\max}$, $\theta_{\max}$, $\gamma_{\max}$ & 90~deg/s, 90~deg, 35~deg & $\delta^{e}_{\max}$, $\delta^{b}_{\max}$ & 10~deg, 20~deg \\ \hline
+    $h_1$, $h_2$ & 100~m, 200~m & $v^{trig}$, $\theta^{trig}$ & 35~m/s, 60~deg \\ \hline
+    $v^{stc}$, $\omega^{stc}$, $\theta^{stc}$ & 20~m/s, 2.5~deg/s, 5~deg & $\gamma^{stc}$, $\psi^{stc}$, $\delta^{stc}$ & 5~deg, 5~deg, 1~deg \\ \hline
+    $T^{stc1}_{\min}$, $T^{stc1}_{\max}$ & 0.88~MN, 2.2~MN & $T^{stc2}_{\min}$, $T^{stc2}_{\max}$ & 2.64~MN, 6.6~MN \\ \hline
+    \multicolumn{4}{|l|}{\textbf{Code only}} \\ \hline
+    $w_\sigma$, $w_m$, $t_{\mathrm{ref}}$ & 150, 150, 21~s & $w_\nu$, $w_{tr}$ (initial), $w_{ds}$ & $10^4$, 4096, 20 \\ \hline
+    penalty weights & 100, 1000, 600 & $\beta$ & $10^{-4}$ \\ \hline
+    trigger margins & 1.1 (altitudes) & constraint margins & 0.92, 0.92, 0.99, 0.95, 0.98; 1.02 for $T_{\min}$ \\ \hline
+    $\sigma_k$ bounds & 0.75--15~s & RK4 points per interval & 20 \\ \hline
+    iterations & 85 (constant) + 15 (adaptive) & stopping threshold & $10^{-4}$ \\ \hline
+    $\rho$ thresholds & 0.01, 0.1, 0.8 & $w_{tr}$ lower bound & 0.001 \\ \hline
+  \end{tabular}
+\end{table}
+
+\subsubsection{Full List of Paper--Code Inconsistencies}
+\begin{enumerate}
+  \item[A1.] \textit{Initial quaternion.} Table~3 gives $(\sqrt2, \sqrt2, 0, 0)$, whose length is 2; the code uses $(\sqrt2/2, \sqrt2/2, 0, 0)$.
+  \item[A2.] \textit{Unit of $\delta^{stc}$.} Table~3 gives 1~deg/s, but Eq.~(1a) and the code use it as the gimbal angle, 1~deg.
+  \item[A3.] \textit{Glideslope angle.} The formula $\tan(\gamma)\,\|[\vect{e}_1\ \vect{e}_2]^\top \vect{r}_I\| \le \vect{e}_3^\top \vect{r}_I$ measures $\gamma$ from the ground. Read literally, the triggered value of 5~deg would then be looser than the general value of 35~deg. The code uses the complements, $90^\circ - 35^\circ$ and $90^\circ - 5^\circ$, that is, half-angles from the vertical.
+  \item[A4.] \textit{Absolute value in Eq.~(1a).} The paper writes $\delta \le \delta^{stc}$; the code limits both directions, $|\delta_e| \le 1$~deg.
+  \item[A5.] \textit{Link to the code.} The repository given in the paper is almost empty and only points to the repository of the first author.
+  \item[B1.] \textit{Initial thrust.} The paper uses $\frac12 (T^{stc1}_{\max} + T^{stc1}_{\min}) = 1.54$~MN; the code uses the middle of the wide band, 4.62~MN.
+  \item[B2.] \textit{Trigger altitudes.} The speed and angular rate rules switch on at $1.1 \times 100 = 110$~m and the line-of-sight rule at $1.1 \times 200 = 220$~m; in the paper, all altitude triggers are at 100 and 200~m.
+  \item[B3.] \textit{Cut-off altitude.} The glideslope and line-of-sight rules switch off below 2~m; this is not in the paper.
+  \item[B4.] \textit{Safety margins.} Factors that are not in the paper: tilt 0.92, glideslope 0.92, angular rate 0.99, speed 0.95, line of sight 0.98, and 1.02 for the lower thrust bound.
+  \item[B5.] \textit{Glideslope margin.} The factor 0.92 multiplies the angle measured from the ground: $0.92 \times 85^\circ = 78.2^\circ$, that is, 11.8~deg from the vertical. All other margins tighten their limit, but this one more than doubles the width of the 5~deg cone. A consistent margin is $90^\circ - 0.92 \times 5^\circ = 85.4^\circ$ (4.6~deg from the vertical).
+  \item[B6.] \textit{Place of the penalty weights.} In the general tilt and angular rate constraints the weight is inside the square (effect $100^2 = 10^4$); in the general glideslope constraint and in the triggered constraints it is outside. The weights are not given in the paper.
+  \item[B7.] \textit{Algorithm 1.} The paper uses two thresholds and increases the weight between them. The code uses three thresholds (0.01, 0.1, 0.8) and has a band in which the weight does not change.
+  \item[C1.] \textit{Comment of $\vect{r}_{cp}$.} The comments describe $\vect{r}_{cm}$ and $\vect{r}_{cp}$ as distances from the engine, but the dynamics use both as vectors from the center of mass. The code is consistent, and only the comments are wrong; the name $\vect{r}_{cm}$ is also misleading, because it is the position of the engine relative to the center of mass.
+\end{enumerate}
+
+\end{document}
