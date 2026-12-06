@@ -1,4 +1,5 @@
 function q = euler_to_quat(a)
+%euler alır quad verir
 a = deg2rad(a);
 
     cy = cos(a(2) * 0.5);

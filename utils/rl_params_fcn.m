@@ -38,6 +38,7 @@ function params = rl_params_fcn()
     t_f   = 21;           % toplam süre, ilk tahmin [s]
     K     = 15;           % düğüm sayısı
     t_scp = t_f/(K-1);    % aralık süresi, ilk tahmin [s] = 1.5
+    params.N_dt = 10;     % RUN: her t_scp (1.5 s) kaç alt adıma bölünsün → ~0.15 s'lik adımlar
     params.t_f   = t_f;
     params.K     = K;
     params.t_scp = t_scp;
@@ -154,4 +155,6 @@ function params = rl_params_fcn()
     params.r0 = 0.01;               % rho bundan küçük/eşitse: reddet
     params.r1 = 0.1;                % rho bundan küçükse: kabul, güven bölgesini daralt
     params.r2 = 0.8;                % rho bundan büyük/eşitse: kabul, güven bölgesini genişlet
+   
+    
 end

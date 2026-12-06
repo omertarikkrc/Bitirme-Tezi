@@ -1,4 +1,5 @@
 function [X_new, U_new, sigma_new, nu_new] = solve_convex_problem(X_last, U_last, sigma_last, w_tr, params)
+yalmip('clear');     % önceki turlardan kalan YALMIP değişkenlerini temizle hızlı çalışsın diye
 %% --- Parça 1: bilinmeyenler ---
 n_x = params.n_x;
 n_u = params.n_u;
@@ -8,6 +9,7 @@ n_u = params.n_u;
 X  = sdpvar(n_x, params.K, 'full');
 U  = sdpvar(n_u, params.K, 'full');
 nu = sdpvar(n_x, params.K-1, 'full'); % sanal itki
+%bilinmeyenler bunlar.
 dx = X - X_last;
 du = U - U_last;
 
@@ -40,6 +42,7 @@ if params.free_final_time
 
     % S_sigma her bir aralık için süreyi ne kadar değiştirirsem statem nasıl
     % değişir params.S_bar da jacobian dF/dsigma
+    %           1x15        .* 15x14 =15 x 1      *  1 x 14 =1 x14
     S_sigma = params.S_bar .* (ones(n_x, 1) * sig_time);
 
 
@@ -51,9 +54,10 @@ else % sabit uçuş süresi.
 end
 
 
-%% 3.bölüm Maliyeti kur: tasma + ν cezası
+%% 3.bölüm COST   + sanal itki (mu)  cezası
 
-% biz bu maliyeti min yapmak istiyoruz.
+% biz bu maliyeti min yapmak istiyoruz. mosek bunu min yapacak
+% scp_linear_cost.m dosyasında planı puanlamak için yapmıştık.
 
 cost = w_tr * (sum(dx(:).^2) + sum(du(:).^2) + cp_sum); % Trust region penalization weight for the trust-region algorithm 1 de ağırlıklar adaptif ayarlanacak.
 cost = cost + params.w_con_dyn * sum(abs(nu(:)));
@@ -88,9 +92,13 @@ end
 
 
 %% 5.bölüm Araç maliyetini ve kısıtlarını ekle, MOSEK'le çöz, sonucu döndür
-
+%params.vehicle_cost_fcn ana mainde @rl_cost_fcn yapılcak.
 cost        = cost + params.vehicle_cost_fcn(X, U, sigma, X_last, U_last, sigma_last, nu, params,false);   %  toplam süre eklendi.
+
 constraints = [constraints, params.vehicle_cons_fcn(X, U, sigma, X_last, U_last, sigma_last, params,false)];  % + araç kısıtlarını  ekledik
+%params.vehicle_cons_fcn ana mainde @rl_cons_fcn yapılcak.
+
+
 
 sol = optimize(constraints, cost, sdpsettings('solver', 'mosek', 'verbose', 0));
 
@@ -105,13 +113,16 @@ sol = optimize(constraints, cost, sdpsettings('solver', 'mosek', 'verbose', 0));
 %     'mosek.MSK_DPAR_INTPNT_QO_TOL_DFEAS',   1e-12);
 % sol = optimize(constraints, cost, ops);
 
-if sol.problem ~= 0
+if sol.problem ~= 0   % 0 = başarılı; başka bir sayı = sorun var
     disp(repmat('*', 1, 50));
     disp([repmat('-', 1, 20) 'WARNING' repmat('-', 1, 20)]);
     disp(['Problem status: ' sol.info]);
     disp([repmat('-', 1, 20) 'WARNING' repmat('-', 1, 20)]);
     disp(repmat('*', 1, 50));
 end
+
+
+%sonuçları alıyoz.
 
 %YALMIP'te değer çekmek için value() kullanıyoruz.
 X_new  = value(X);

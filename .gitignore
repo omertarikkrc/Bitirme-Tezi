@@ -1,3 +1,5 @@
 *.asv
 *.mp4
 matlab_workspace.mat
+/Template*
+rapor/scripts/

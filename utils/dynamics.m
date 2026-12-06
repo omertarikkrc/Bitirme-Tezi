@@ -23,7 +23,7 @@ function f = dynamics(x,u,params)
     CIB = transpose(CBI) ;            % roket -> yer
 
 
-    %%casadi e göre değiştirdik tanımlamayı 
+    %% bu fonksiyonu iki farklı şekilde çağırıyoruz. 
 
     if isa(x, 'casadi.SX')
         f = casadi.SX.zeros(params.n_x, 1);   % sembolik çağrı (Jacobian için) casadi 
@@ -56,7 +56,7 @@ function f = dynamics(x,u,params)
     %açısal ivmeleri ekledik 
     f(12:14)=J_B_inv_m*(tau_thrust+tau_aero-tau_gyro);
 
-    % --- normal kısıtlar ---
+    %% --- normal kısıtlar ---
 
     %tilt açısı 
     tilt_ang_cons_pre = params.w_stc_1*(sqrt(q(2)^2+q(3)^2+ 1e-8)-sqrt((1-cosd(params.theta_max))/2));
