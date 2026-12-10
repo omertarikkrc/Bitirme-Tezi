@@ -38,8 +38,16 @@ function f = dynamics(x,u,params)
 
 
 
-    v_norm = (v_I(1)^2+v_I(2)^2+v_I(3)^2+1e-8)^0.5;                                 % hızın büyüklüğü 1e-8 türevinin patlamaması için
-    A_B    = -0.5*params.rho_air*v_norm*params.S_area*params.C_aero*CBI*v_I;        % hava kuvveti, roket çerçevesinde (3x1)
+    % rüzgâr: yalnızca gerçek sistemde (params.wind_I, yer çerçevesinde, ölçekli).
+    % Alan yoksa rüzgâr 0; planlayıcı ve izleyici rüzgârı görmez. Aerodinamik
+    % kuvvet havaya göre hızla hesaplanır; STC kısıtları yere göre hızı kullanır.
+    if isfield(params, 'wind_I')
+        v_rel = v_I - params.wind_I;
+    else
+        v_rel = v_I;
+    end
+    v_norm = (v_rel(1)^2+v_rel(2)^2+v_rel(3)^2+1e-8)^0.5;                           % hızın büyüklüğü 1e-8 türevinin patlamaması için
+    A_B    = -0.5*params.rho_air*v_norm*params.S_area*params.C_aero*CBI*v_rel;      % hava kuvveti, roket çerçevesinde (3x1)
     T_v    = T*[sin(delta_e)*cos(phi_e);sin(delta_e)*sin(phi_e);cos(delta_e)] ;     % itki vektörü, roket çerçevesinde (3x1)
     f(5:7) = 1/m *CIB*(A_B+T_v)+params.g_I;   % kuvvet                                       % ivme, yer çerçevesinde
     f(8:11) = 0.5*omega(w_B)*q;               % quarterniyon değişim hızı

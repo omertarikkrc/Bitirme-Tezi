@@ -267,3 +267,97 @@ Sonuç: **geçti.**
 ### Açık sorular
 - Planlayıcı 100 m altında gimbal'i yumuşak (STC) sınırlıyor ve referans 1°'yi 0.064°'ye kadar aşıyor. İzleyici bunu sert kısıtla kırpıyor; bu yüzden bozucu yokken de küçük bir sapma oluşuyor (hız hatası 0.22 → 0.65 mm/s). Böyle kalabilir mi, yoksa izleyicide 1° yerine örneğin 1,1° mü kullanılmalı?
 - 1°/10° geçişi referans irtifasına göre yapılıyor. Gerçek irtifaya göre yapılmalı mı?
+
+---
+
+## Aşama 4 — Bozucular, açık döngü ve Sürüm A kıyası
+
+### Ne yapıldı
+- **`utils/dynamics.m` değişti (onaylı istisna 2).** Rüzgâr parametresi `params.wind_I` (yer çerçevesi, ölçekli, 3×1) eklendi. Alan yoksa rüzgâr 0 kabul edilir; planlayıcı ve izleyici bu alanı hiç kurmaz. Değişiklik 8 satırlık:
+  ```matlab
+  if isfield(params, 'wind_I')
+      v_rel = v_I - params.wind_I;
+  else
+      v_rel = v_I;
+  end
+  v_norm = (v_rel(1)^2+v_rel(2)^2+v_rel(3)^2+1e-8)^0.5;
+  A_B    = -0.5*params.rho_air*v_norm*params.S_area*params.C_aero*CBI*v_rel;
+  ```
+- Dört senaryo için açık döngü ve Sürüm A çalıştırıldı; ölçüt tablosu ve figürler üretildi.
+
+### Yeni / değişen dosyalar
+| Dosya | Açıklama |
+|---|---|
+| `utils/dynamics.m` | Rüzgâr (göreli hızla aerodinamik). |
+| `mpc/senaryolar.m` | Dört senaryonun tanımı. |
+| `mpc/olcut_tablosu.m` | Ölçütleri MATLAB `table`'ına dizer. |
+| `mpc/testler/regresyon_planlayici.m` | Tam planlayıcı regresyonu (85 + 15 tur, `main_rl` akışı, çizimsiz). |
+| `mpc/testler/test_asama4.m` | Aşama 4 testi, tablo (`asama4_olcutler.csv`) ve figürler. |
+
+### Fonksiyonlar
+- **`S = senaryolar(params, dr0, dv0, wind)`** — Dört senaryo: 1 bozucu yok, 2 başlangıç hatası, 3 rüzgâr, 4 ikisi. Her biri için başlangıç durum hatası `dx0` (15×1, ölçekli) ve gerçek sistemin parametreleri `params_real` (`wind_I` ile) döner. Varsayılan büyüklükler aşağıda.
+- **`T = olcut_tablosu(rows)`** — Senaryo, yöntem ve `mpc_olcutler` çıktılarını tabloya dizer. Sürüm B için yeniden planlama sütunları da var.
+- **`regresyon_planlayici.m`** (betik) — `main_rl`'deki planlama çağrılarını aynen yapar, sonucu `sonuc_warm.mat` ile karşılaştırır ve açık döngü son durumunu yazar.
+
+### Kararlar ve varsayımlar
+- **Rüzgâr modeli (uygulama ayrıntısı):** `dynamics.m`'de aerodinamik terim olduğu için rüzgâr göreli hızla girer: v_rel = v_I − w_I. Aerodinamik kuvvet ve torku (r_cp kolu) etkiler. STC kısıtları yere göre hızı kullanmaya devam eder.
+- **Bozucu büyüklükleri (başlangıç değerleri):** Δr₀ = [10, −10, 5] m, Δv₀ = [1, −1, −1] m/s, sabit rüzgâr w = [10, 0, 0] m/s.
+- Simülasyon referansın bitiş zamanı t_f'de durur ve ölçütler o andaki duruma göre hesaplanır. Araç daha önce yere değse bile simülasyon durmaz (aşağıdaki açık soruya bakın).
+- **Kaba ağırlık denemeleri (sonuç: başlangıç ağırlıkları korundu).** Rüzgâr senaryosunda MPC-A referansı izleyemiyor (aşağıda). Plan buna kaba düzeltme izni veriyor. Senaryo 2 ve 3'te tolerans çarpanlarıyla şu denemeler yapıldı:
+
+  | Deneme | Senaryo 2: e_pos [m] / e_vel [m/s] / y_f | Senaryo 3: e_pos / e_vel / y_f | Başarısızlık (2/3) |
+  |---|---|---|---|
+  | başlangıç (Bryson) | 6.734 / 0.252 / 0.202 | 86.526 / 11.340 / 67.235 | 0/0 |
+  | q tol ×5, ω tol ×2,5 | 483.697 / 131.475 / 23840.507 | 1440.901 / 123.538 / 1551323.544 | 9/47 |
+  | q tol ×10, ω tol ×5 | 1052.784 / 89.681 / 7563831.637 | 544.997 / 72.835 / 1735799.563 | 13/1 |
+  | q ×5, ω ×2,5, v ×2 | 616.086 / 126.008 / 90411.460 | 796.707 / 73.817 / 1678803.311 | 9/4 |
+  | q ×5, ω ×2,5, r ×10 | 18.974 / 0.059 / 1.357 | 114.849 / 9.576 / 366.497 | 0/0 |
+  | q ×0,5, ω ×0,5 | 2.939 / 0.218 / 0.182 | 83.130 / 5.436 / 79.488 | 0/0 |
+  | r ×0,3 | 208.057 / 112.231 / 2476.947 | 448.625 / 64.478 / 103537.704 | 1/37 |
+  | v ×0,3 | 16.828 / 0.093 / 0.888 | 55.148 / 7.916 / 27.022 | 0/0 |
+
+  Tutum ağırlığını gevşetmek ya da konum ağırlığını çok artırmak kapalı döngüyü ıraksatıyor: doğrusal model geçerli bölgeden çıkıyor ve çözücü başarısız oluyor. Hiçbir deneme rüzgâr senaryosunu kabul edilir bir hataya indirmedi. Bazıları bir senaryoyu iyileştirip diğerini kötüleştirdi. Sistematik ayar kapsam dışı olduğu için Bryson başlangıç değerleri korundu.
+
+### Test sonuçları
+**Regresyon (`regresyon_planlayici.m`, rüzgâr alanı yok):**
+- Planlayıcı 91.5 s'de koştu.
+- t_f: yeni 22.654710 s, kayıtlı 22.654710 s. m_f: yeni 90368.1811 kg, kayıtlı 90368.1811 kg.
+- max\|ΔX\| = 0, max\|ΔU\| = 0, max\|Δσ\| = 0, yani birebir aynı.
+- Açık döngü sonu: r = [0.000017, 0.000020, 0.000514] m, v = [0.000179, 0.000134, −4.999982] m/s.
+
+Ek kontrol: 1000 rastgele (x, u) için yeni `dynamics` ile eski sürüm arasındaki fark, alan yokken de `wind_I = 0` iken de tam 0. CasADi A Jacobian'ı farkı da 0.
+
+**`test_asama4.m`:**
+- 1) `wind_I = 0` ile alan yokken: `run_simulation` farkı 0, `mpc_simule` (açık) farkı 0. `run_simulation`: t_f = 22.6547 s, |r_f| = 0.5150 mm, v_f(3) = −4.999982 m/s.
+- 2) Ölçüt tablosu (`mpc/sonuclar/asama4_olcutler.csv`):
+
+| Senaryo | Yöntem | e_pos [m] | e_vel [m/s] | y_f | m_f [kg] | yakıt [kg] | max\|ΔT\| [MN] | gimbal hızı [°/s] | çözüm ort./maks. [s] | başarısız |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 bozucu yok | açık döngü | 0.00051489 | 0.00022446 | 0.000847 | 90368 | 9631.8 | 0.077333 | 19.059 | — | 0 |
+| 1 bozucu yok | MPC A | 0.0005885 | 0.00065412 | 0.00082038 | 90368 | 9631.8 | 0.077334 | 19.059 | 0.014498 / 0.024502 | 0 |
+| 2 başlangıç hatası | açık döngü | 40.784 | 10.334 | 48.242 | 90368 | 9631.8 | 0.077333 | 19.059 | — | 0 |
+| 2 başlangıç hatası | MPC A | 6.7339 | 0.25192 | 0.20233 | 90397 | 9603.1 | 0.08772 | 36.766 | 0.013937 / 0.022046 | 0 |
+| 3 rüzgâr | açık döngü | 251.82 | 29.953 | 12888 | 90368 | 9631.8 | 0.077333 | 19.059 | — | 0 |
+| 3 rüzgâr | MPC A | 86.526 | 11.34 | 67.235 | 90327 | 9673.1 | 0.11725 | 21.283 | 0.017557 / 0.043788 | 0 |
+| 4 ikisi | açık döngü | 254.45 | 24.078 | 11172 | 90368 | 9631.8 | 0.077333 | 19.059 | — | 0 |
+| 4 ikisi | MPC A | 91.635 | 12.021 | 79.942 | 90351 | 9648.9 | 0.12257 | 32.347 | 0.018223 / 0.058193 | 0 |
+
+- Figürler (`mpc/sonuclar/figurler/`):
+  - `asama4_konum_hatasi.png`: |r − r_ref| zamana göre.
+  - `asama4_mpc_duzeltmeleri.png`: δT ve |δ gimbal|.
+  - `asama4_yorunge_xz.png`: x–h düzleminde yörüngeler.
+
+**Gözlemler:**
+- Başlangıç hatasında MPC-A, açık döngüye göre konum hatasını 40.8 m'den 6.7 m'ye, hız hatasını 10.3'ten 0.25 m/s'ye, y_f'yi 48'den 0.20'ye indiriyor.
+- Rüzgârda MPC-A hatayı azaltıyor (252 → 87 m) ama referansı izleyemiyor: sapma uçuş boyunca sürekli büyüyor. Senaryo 3'te bakılan nedenler:
+  - Referans itki 6–14 s arasında alt sınırda (0,88 MN). Adımların %29'unda itki, %16'sında gimbal sınırda.
+  - Sapma, kısıtlar sınırda değilken de büyüyor. Sabit, modellenmemiş bir kuvvete karşı izleyicinin integral etkisi yok. Yanal düzeltme gövde eğimi gerektiriyor ve 1,5 s ufukta bu pahalı görünüyor.
+  - Bu durum Sürüm B'nin (yeniden planlama) gerekçesi.
+- Açık döngü rüzgâr senaryolarında araç t_f'de yerin altında (h ≈ −150 m, `asama4_yorunge_xz.png`). Yani daha önce yere çarpmış.
+
+Sonuç: **geçti** (regresyon birebir; tablo ve figürler üretildi).
+
+### Açık sorular
+- 10 m/s rüzgâr bu araç için güçlü bir bozucu: başlangıçta yatay gövde ve büyük kesit alanı (S = 545 m²) var. Rüzgâr şiddeti tezde böyle mi kalsın, yoksa daha küçük bir değer (ör. 5 m/s) de eklensin mi?
+- Simülasyon t_f'de bitiyor ve araç daha önce yere değse bile ölçütler t_f'deki duruma göre hesaplanıyor. Yere temas anında durma (h ≤ 0) ölçütü eklensin mi?
+- Sürüm A'da sabit bozucuya karşı integral etkisi (ör. bozucu kestirimi) yok. Bu, kapsam dışı sonraki iş olarak mı kalsın?
