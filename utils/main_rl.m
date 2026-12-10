@@ -9,17 +9,14 @@ params = rl_dynamics(params); % burda
 params.vehicle_cost_fcn = @rl_cost_fcn; %function handle ataması
 params.vehicle_cons_fcn = @rl_cons_fcn; %function handle atanamsı
 
-% --- 1. çalıştırma: 85 tur, sabit güven bölgesi ağırlığı ---
-prox_results = prox_linear(params);
-
-% --- 2. çalıştırma (warm start): 15 tur, Algorithm 1 ---
-params_w = params;
-params_w.ite           = 15;
-params_w.adaptive_step = true;
-params_w.X_last     = prox_results.X_new;
-params_w.U_last     = prox_results.U_new;
-params_w.sigma_last = prox_results.sigma_new;
-prox_results_w = prox_linear(params_w);
+% --- planlama (scp_planla): 1. çalıştırma 85 tur sabit güven bölgesi ağırlığı,
+%     2. çalıştırma (warm start) 15 tur Algorithm 1 ---
+ilk_tahmin.X     = params.X_last;
+ilk_tahmin.U     = params.U_last;
+ilk_tahmin.sigma = params.sigma_last;
+[prox_results_w, plan_info] = scp_planla(params.x_init, ilk_tahmin, params, [85 15]);
+prox_results = plan_info.ilk_asama;
+fprintf('%s', plan_info.log);           % tur tabloları
 
 % --- özet (fiziksel birimlerle) ---
 fprintf('\n1. çalıştırma: toplam süre %.4f s, son kütle %.2f kg\n', ...

@@ -361,3 +361,81 @@ Sonuç: **geçti** (regresyon birebir; tablo ve figürler üretildi).
 - 10 m/s rüzgâr bu araç için güçlü bir bozucu: başlangıçta yatay gövde ve büyük kesit alanı (S = 545 m²) var. Rüzgâr şiddeti tezde böyle mi kalsın, yoksa daha küçük bir değer (ör. 5 m/s) de eklensin mi?
 - Simülasyon t_f'de bitiyor ve araç daha önce yere değse bile ölçütler t_f'deki duruma göre hesaplanıyor. Yere temas anında durma (h ≤ 0) ölçütü eklensin mi?
 - Sürüm A'da sabit bozucuya karşı integral etkisi (ör. bozucu kestirimi) yok. Bu, kapsam dışı sonraki iş olarak mı kalsın?
+
+---
+
+## Aşama 5 — `scp_planla` düzenlemesi
+
+### Ne yapıldı
+- **`utils/scp_planla.m` eklendi, `utils/main_rl.m` değişti (onaylı istisna 1).** `main_rl`'deki iki `prox_linear` çağrısı (85 tur sabit ağırlık + 15 tur uyarlamalı sıcak başlangıç) `scp_planla`'ya taşındı. `main_rl` artık şunu çağırıyor:
+  ```matlab
+  ilk_tahmin.X = params.X_last; ilk_tahmin.U = params.U_last; ilk_tahmin.sigma = params.sigma_last;
+  [prox_results_w, plan_info] = scp_planla(params.x_init, ilk_tahmin, params, [85 15]);
+  prox_results = plan_info.ilk_asama;
+  fprintf('%s', plan_info.log);
+  ```
+  Özet çıktıları, simülasyon ve çizim aynen kaldı.
+- Yeniden planlama için sıcak başlangıç üretici ve plan kabul kontrolü yazıldı.
+
+### Yeni / değişen dosyalar
+| Dosya | Açıklama |
+|---|---|
+| `utils/scp_planla.m` | Planlama akışı (yeni). |
+| `utils/main_rl.m` | Planlama bloğu `scp_planla` çağrısıyla değiştirildi. |
+| `mpc/sicak_baslangic.m` | Eski planın kalanından ilk tahmin. |
+| `mpc/plan_kabul.m` | Plan kabul kontrolü. |
+| `mpc/testler/main_rl_calistir.m` | `main_rl`'i ayrı çalışma alanında koşturur (`main_rl` `clear` ile başlıyor). |
+| `mpc/testler/test_asama5.m` | Aşama 5 kabul testi. |
+| `mpc/testler/regresyon_planlayici.m` | `use_scp_planla = true` dalı `scp_planla`'yı çağıracak şekilde düzeltildi. |
+
+### Fonksiyonlar
+- **`[plan, info] = scp_planla(x_simdi, ilk_tahmin, params, tur_sayisi)`**
+  1. Zaman parametrelerini ilk tahminden **bir kez** günceller: t_kalan = Σσ, t_f = t_kalan, t_scp = t_kalan/14, min_sigma = 0,5·t_scp, max_sigma = 10·t_scp.
+  2. `x_init = x_simdi` (y = 0) yapar; ilk tahmini `X_last`, `U_last`, `sigma_last`'a koyar; ilk düğüme ölçülen durumu yazar.
+  3. `tur_sayisi = [85 15]` verilirse `main_rl`'in iki aşamalı akışını `prox_linear` ile aynen çalıştırır. İkinci aşama, `main_rl`'deki `params_w = params` gibi aynı zaman parametrelerini devralır.
+  4. `tur_sayisi` skaler verilirse tek aşamalı uyarlamalı SCP çalışır (Algorithm 1). `prox_linear` `ite = 1` ile tur tur çağrılır; son plan ve güven bölgesi ağırlığı (`W_TR(end)` → `w_ptr`) sonraki çağrıya aktarılır. Kabul/ret/`!!!` durumlarında bu, `prox_linear`'ın kendi döngüsüyle aynı ilerlemeyi verir; tek fark dışarıdan durabilmek. Durma nedenleri:
+     - `alg1`: Algorithm 1 yakınsadı (beklenen iyileşme < `ptr_term` veya w_tr ≥ 1e6),
+     - `dJ`: kabul edilen turda |gerçek maliyet iyileşmesi| < `scp_dJ_rel` · gerçek maliyet (varsayılan 1e-3),
+     - `stall`: arka arkaya `scp_n_stall` (3) tur `!!!` (beklenen iyileşme negatif),
+     - `max`: tur sınırı.
+  5. `prox_linear`'ın ekrana yazdıkları `evalc` ile yakalanıp `info.log`'a konur. `info.cozucu_uyari`, `solve_convex_problem`'in "Problem status" uyarılarının sayısıdır.
+  - Çıktılar: `plan` (son `prox_linear` kaydı: X_new, U_new, sigma_new, …); `info` (`.params`, `.t_plan`, `.converged`, `.durma`, `.n_tur`, `.ilk_asama`, `.cozucu_uyari`, `.log`).
+- **`ilk_tahmin = sicak_baslangic(ref, t_simdi, x_simdi, K, params)`**
+  1. Düğüm zamanları eski planı izler: [t_simdi, eski düğümler > t_simdi].
+  2. İlk (kısmi) aralık yeni min_sigma'dan kısaysa sonraki eski düğüm atılır.
+  3. K düğüme ulaşana kadar en uzun aralık ortadan bölünür. FOH eski aralık içinde doğrusal olduğu için bölme u(t)'yi değiştirmez.
+  4. X: eski plan x_ref ızgarasından düğüm anına `plant_step` (δu = 0) ile tam integre edilir. U: eski planın FOH'u.
+  5. İlk düğüm ölçülen durumdur; y sıfırdan başlayacak şekilde kaydırılır.
+- **`[ok, rap] = plan_kabul(plan, info, tol)`** — Kabul koşulları:
+  - sayılar sonlu,
+  - çözücü uyarısı yok,
+  - çoklu atış kusuru max|X − integrate_multiple| < `tol.nu` (varsayılan 1e-5, ölçekli),
+  - `rl_cons_fcn` kısıtlarının hiçbiri `tol.cons`'tan (1e-6) fazla ihlal edilmiyor (σ sınırları, başlangıç ve bitiş koşulları, CTCS, kuru kütle, itki, gimbal, kamera açısı).
+
+### Kararlar ve varsayımlar
+- **Sıcak başlangıçta düğüm zamanları (uygulama ayrıntısı).** İlk denemede yeni düğümler kalan süreye eşit aralıklı yerleştirildi ve X, x_ref'ten doğrusal ara değerle alındı. Bu ilk tahminin çoklu atış kusurları büyük çıktı: q'da 3.7e-2'ye, ω'da 0.11'e kadar (ölçekli). Sebep: eski plan gimbal'i düğümler arasında ±10° salınıyor ve farklı anlarda örneklenince FOH girdisi değişiyor. SCP bu tahminden 10 turda w_tr ≥ 1e6 ile durdu ve plan **reddedildi** (max|ν| = 6.263e-04; çoğu y'de ve v_x'te). Düğüm zamanları eski plana hizalanınca ilk tahminin kusuru 1.609e-05'e indi (y'de; diğer durumlarda ≤ 2e-8).
+- **Pratik durma eşiği (uygulama ayrıntısı).** Hizalı sıcak başlangıçla ilk denemede yalnızca w_tr ≥ 1e6 ve mutlak `dJ_tol = 1e-3` vardı. SCP yerel optimumda `!!!` döngüsüne girdi (w_tr 1e11'e kadar ikiye katlandı) ve 30 turun hepsini kullandı (31.2 s). Plan yine de kabul edildi: max|ν| = 3.934e-06, toplam süre 22.5994 s. Bunun üzerine iki kural eklendi: göreli iyileşme eşiği 1e-3 (maliyet ≈ 150'nin çoğu süre terimi, yani %0,1 ≈ 0,02 s) ve 3 tur üst üste `!!!`.
+- Yeni planın t_f'si (ve dolayısıyla süre maliyeti ağırlığı ve σ sınırları) plana göre kalan süreyle ölçeklenir.
+- Varsayım: Çözücü başarısızlığı `solve_convex_problem`'in yazdığı uyarı metninden tespit ediliyor (`utils/`'e dokunmadan başka yolu yok). Reddedilen alt turlardaki uyarılar da sayıldığı için kontrol temkinli.
+
+### Test sonuçları (`test_asama5.m`)
+**1) Regresyon (`main_rl` → `scp_planla`, 85.2 s):**
+- t_f = 22.654710 s (kayıtlı 22.654710), m_f = 90368.1811 kg (kayıtlı 90368.1811).
+- max\|ΔX\| = 0, max\|ΔU\| = 0, max\|Δσ\| = 0.
+- Simülasyon sonu r = [0.000017, 0.000020, 0.000514] m, v = [0.000179, 0.000134, −4.999982] m/s, m = 90368.18 kg. Aşama 0 açık döngü son durumuyla farkı 0.
+
+**2) İlk plan zaman parametreleri:** t_f = 21.000000, t_scp = 1.500000, min_sigma = 0.750000, max_sigma = 15.000000.
+
+**3) t = 5 s'den yeniden planlama:**
+- Sıcak başlangıç düğümleri: [5, 5.84, 7.403, 8.971, 10.56, 12.22, 13.1, 13.98, 15.59, 17.34, 19.06, 19.95, 20.83, 21.74, 22.65] s; ilk tahminin max\|ν\|'sü 1.609e-05.
+- 2 tur, durma nedeni `dJ`, 2.9 s, çözücü uyarısı 0.
+- Zaman parametreleri: t_f = 17.6547, t_scp = 1.2611, min_sigma = 0.6305, max_sigma = 12.6105.
+- Kabul: ok = 1, max\|ν\| = 3.894e-06, en büyük kısıt ihlali 0.
+
+**4) Süre:** toplam iniş 22.6422 s (orijinal 22.6547 s); kalan 17.6422 s. Yeni plan açık döngüde uçurulunca r = [0.0000, 0.0000, 0.0000] m, v = [0.0000, −0.0000, −5.0000] m/s, m = 90371.92 kg (orijinal plan 90368.18 kg).
+
+Sonuç: **geçti.**
+
+### Açık sorular
+- Tek aşamalı yeniden planlamada Algorithm 1, yerel optimumda `!!!` döngüsüne girebiliyor (w_tr sınırsız büyüyor). Bunu şimdilik `stall` kuralıyla dışarıdan kesiyorum. `prox_linear`'da (utils) w_tr ≥ 1e6 kontrolünün `!!!` kontrolünden önce yapılması daha doğru olurdu, ama bu `utils/` değişikliği; onayın gerekir.
+- Pratik durma eşiği (göreli 1e-3) uygun mu?

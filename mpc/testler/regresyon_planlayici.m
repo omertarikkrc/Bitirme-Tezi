@@ -20,8 +20,8 @@ params.vehicle_cons_fcn = @rl_cons_fcn;
 
 t_reg = tic;
 if use_scp_planla
-    [res, ~] = scp_planla_main(params); %#ok<UNRCH>
-    prox_results_w = res;
+    ilk_tahmin = struct('X', params.X_last, 'U', params.U_last, 'sigma', params.sigma_last);
+    prox_results_w = scp_planla(params.x_init, ilk_tahmin, params, [85 15]);
 else
     evalc('prox_results = prox_linear(params);');
     params_w = params;
