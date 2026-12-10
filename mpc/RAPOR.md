@@ -179,3 +179,91 @@ Sonuç: **geçti.**
 
 ### Açık sorular
 - Referans plan bazı anlarda gimbal sınırında (10°). Bu anlarda izleyici gimbal düzeltmesi yapamaz, yalnızca dışa doğru sınırlıdır. Kabul edilebilir mi?
+
+---
+
+## Aşama 3 — İzleme MPC'si, Sürüm A, bozucusuz
+
+### Ne yapıldı
+YALMIP `optimizer` + MOSEK ile bir kez kurulan doğrusal zamanla değişen izleme MPC'si, kapalı/açık döngü simülasyonu ve iniş ölçütleri yazıldı.
+
+### Yeni dosyalar
+| Dosya | Açıklama |
+|---|---|
+| `mpc/mpc_ayarlar.m` | MPC ayarları: Bryson toleransları, N, Δt, kısıt değerleri, hız kısıtı seçeneği. |
+| `mpc/mpc_kur.m` | `optimizer` nesnesini bir kez kurar. |
+| `mpc/mpc_adim.m` | Bir adımın parametrelerini doldurur, çözer, δu döndürür. |
+| `mpc/mpc_simule.m` | Açık döngü (`'open'`) veya MPC (`'mpc'`) ile tüm uçuş. |
+| `mpc/mpc_olcutler.m` | İniş ölçütleri. |
+| `mpc/testler/test_asama3.m` | Aşama 3 kabul testi; figür `mpc/sonuclar/figurler/asama3_bozucusuz.png`. |
+
+### Fonksiyonlar
+- **`opts = mpc_ayarlar(params)`**
+  - Bryson toleransları ölçekli birimlerde: m 500 kg, r 1 m, v 0,5 m/s, q 0,0175, ω 2°/s, T 0,1 MN, δx/δy 2°.
+  - Δt = 0,1 s, N = 15.
+  - Kısıtlar: T_min = `T_min_aft` (0,88 MN), T_max = `T_max` (6,6 MN). Bunlar `rl_cons_fcn`'deki sert sınırlardır. δmax = 10°; referans irtifası < 100 m iken 1°.
+  - Hız kısıtları (`rate_limits`) varsayılan kapalı. Açılırsa değerler 1 MN/s ve 10°/s.
+  - `mosek_tol` boş (MOSEK varsayılanı).
+- **`ctrl = mpc_kur(opts)`**
+  - Değişkenler toleranslara bölünür: z_x = δx/tol_x, z_u = δu/tol_u. Böylece maliyet Σ‖z_x,k‖² + ‖z_u,k‖² + ‖z_x,N‖² olur (Q = diag(tol_x)⁻², R = diag(tol_u)⁻², P = Q). Q'nun köşegeni 1e2…1e6 arasında değiştiği için bu ölçekleme MOSEK'in koşullanmasını iyileştirir.
+  - Kısıtlar:
+    - z_x,0 = z0,
+    - z_x,k+1 = Ã_k·z_x,k + B̃_k·z_u,k,
+    - lbT_k ≤ z_u1,k ≤ ubT_k,
+    - ‖gref_k + z_u(2:3),k‖ ≤ rmax_k (SOC).
+  - Parametreler: z0, Ã_k = D_x⁻¹A_kD_x, B̃_k = D_x⁻¹B_kD_u, itki sınırları, referans gimbal ve daire yarıçapı (hepsi normalize).
+  - Hız kısıtları açıksa önceki uygulanan girdi ve referans girdi de parametre olur.
+- **`[du, info, zu] = mpc_adim(ctrl, dx0, j, ref, lin, u_prev)`**
+  - j adımından itibaren N adımın parametrelerini `lin` ve `ref`'ten doldurur ve `optimizer`'ı çağırır.
+  - Kısıt yarıçapı, referans irtifası ref.x(4, j+k) < 100 m ise 1°.
+  - Ufuk sonu: kalan referans adımı n_real < N ise fazlalık adımlarda A = 0, B = 0 konur. Böylece fazlalık durumlar sıfır olur ve, P = Q olduğu için, n_real'deki aşama maliyeti kısaltılmış ufkun uç maliyetine tam eşittir.
+  - Hata kodu ≠ 0 ise δu = 0 döner ve `info.ok = false` olur.
+- **`sim = mpc_simule(ref, params_real, x0, mode, ctrl, lin)`**
+  - Her referans adımında:
+    1. Ölçüm δx = x(1:14) − x_ref(t_j) (tam, gürültüsüz).
+    2. `'mpc'` modunda `mpc_adim` çağrılır.
+    3. Gerçek sistem `plant_step` ile δu sabit tutularak ilerletilir.
+  - Kaydedilenler: durumlar, δu, uygulanan Kartezyen girdi (adım başında), çözüm süreleri, başarısızlıklar.
+- **`M = mpc_olcutler(sim, x_target, params)`**
+  - Planın son durumuna göre: konum ve hız hatası normları, y_f, son kütle, harcanan yakıt.
+  - Komut sıçramaları: en büyük |ΔT| ve en büyük ‖Δ(δx, δy)‖/Δt.
+  - Çözüm süresi (ortalama, en büyük) ve başarısızlık sayısı.
+
+### Kararlar ve varsayımlar
+- **Ufuk sonu (uygulama ayrıntısı): N kısaltıldı.** Sabit boyutlu `optimizer` problemi, yukarıdaki A = 0, B = 0 dolgusuyla kısaltılmış ufkun tam eşdeğerine çevrildi. "Son referansı sabit tutmak" seçilmedi: sabit referans fiziksel olarak uçuşun yere çakılmadan devam etmesi anlamına gelirdi ve doğrusal modeli tanımsız bir bölgeye uzatırdı.
+- **Çözücü başarısız olursa** δu = 0 uygulanır ve kaydedilir (`sim.ok`, `sim.errorcode`).
+- Varsayım: Gimbal dairesi ve itki bandı yalnızca MPC ızgara noktalarında kısıtlanır. Adım içinde u_ref(t) değiştiği için uygulanan girdi adım ortasında daireyi çok az aşabilir; bu v1'de izlenmedi.
+- Varsayım: 1°/10° geçişi referans irtifasına (h_ref < 100 m) göre yapılır, gerçek irtifaya göre değil.
+- **Test 0 ölçütü değişti.** İlk denemede `optimizer` ile doğrudan `optimize` çözümünün δu'larını karşılaştırdım (< 1e-5 tolerans birimi). Fark 1.037e-04 çıktı. MOSEK toleranslarını 1e-12'ye sıkınca da 9.5e-05'te kaldı. İki çözümün maliyetleri 1e-8 bağıl farkla aynı (`optimizer` biraz daha iyi), ve dinamik kısıt kalıntısı 2.4e-10. Yani maliyet bazı yönlerde neredeyse düz, fark oradan geliyor. Ölçüt **amaç değerinin bağıl farkı < 1e-6** olarak değiştirildi. Bu deneme için `mpc_kur`'a isteğe bağlı `opts.mosek_tol` eklendi (varsayılan boş).
+- Varsayım (test 1 ölçütü): "Açık döngü mertebesinde" = son konum hatası < 5 mm ve hız hatası < 5 mm/s. "δu ≈ 0" = 100 m üstünde max|δu|/tol < 1e-3. 100 m altında gimbal düzeltmesi, referansın 1° sınırını aşan kısmı kadar olabilir.
+- Test betiğindeki bir hata düzeltildi: 100 m altındaki referans gimbal aşımı ilk koşuda T satırı da normun içine girdiği için yanlış hesaplanmıştı (1.389°). Düzeltilince 0.0637° çıktı.
+
+### Test sonuçları (`test_asama3.m`)
+Ayrıklaştırma (227 adım) 1.73 s, `optimizer` kurulumu 0.67 s.
+
+**0)** j = 60, rastgele δx_0: J_optimizer = 187.7042164882, J_doğrudan = 187.7042183749, bağıl fark 1.005e-08; δu farkı 1.037e-04 (tol birimi).
+
+**Bozucusuz uçuş:**
+
+| | e_pos [m] | e_vel [m/s] | y_f | m_f [kg] | max\|ΔT\| [MN] | max gimbal hızı [°/s] | çözüm ort. [s] | çözüm maks. [s] |
+|---|---|---|---|---|---|---|---|---|
+| Açık döngü | 5.1489e-04 | 2.2446e-04 | 8.470e-04 | 90368.18 | 0.0773 | 19.059 | — | — |
+| MPC (Sürüm A) | 5.8850e-04 | 6.5412e-04 | 8.204e-04 | 90368.18 | 0.0773 | 19.059 | 0.0165 | 0.0250 |
+
+**1)**
+- 100 m üstünde max|δu|/tol: T 1.228e-04, δx 2.122e-05, δy 9.830e-05.
+- 100 m altında max|δu|/tol: T 1.804e-04, δx 3.052e-02, δy 9.092e-03.
+- Referans gimbal 100 m altında 3 ızgara noktasında 1°'yi en fazla 0.0637° aşıyor. İzleyicinin oradaki gimbal düzeltmesi bu aşımı karşılıyor.
+- Uçuş boyunca max|x_cl − x_ref|: konum 2.740e-04 m, hız 9.233e-04 m/s.
+
+**2)** İtki bandı ihlali 0, gimbal dairesi ihlali 0 (ızgara noktalarında). Çözücü başarısızlığı 0.
+
+**3)** 227 adımın hepsinde çözüm süresi kaydedildi: ortalama 0.0165 s, en büyük 0.0250 s.
+
+Max|ΔT| ve gimbal hızı iki satırda aynı: bunlar referansın kendi komut değişimleri, MPC düzeltmeleri bunlara göre çok küçük.
+
+Sonuç: **geçti.**
+
+### Açık sorular
+- Planlayıcı 100 m altında gimbal'i yumuşak (STC) sınırlıyor ve referans 1°'yi 0.064°'ye kadar aşıyor. İzleyici bunu sert kısıtla kırpıyor; bu yüzden bozucu yokken de küçük bir sapma oluşuyor (hız hatası 0.22 → 0.65 mm/s). Böyle kalabilir mi, yoksa izleyicide 1° yerine örneğin 1,1° mü kullanılmalı?
+- 1°/10° geçişi referans irtifasına göre yapılıyor. Gerçek irtifaya göre yapılmalı mı?
