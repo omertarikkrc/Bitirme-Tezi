@@ -3,16 +3,23 @@ function [ok, rap] = plan_kabul(plan, info, tol)
 %   [ok, rap] = PLAN_KABUL(plan, info, tol)
 %   plan : scp_planla output (X_new, U_new, sigma_new)
 %   info : scp_planla info (info.params is the planning params, with x_init)
-%   tol  : .nu   max nonlinear defect |X - integrate_multiple| (scaled)
-%          .cons max constraint violation (scaled units)
+%   tol  : .nu   max nonlinear defect |X - integrate_multiple| of the
+%                physical states 1-14 (scaled), default 1e-5
+%          .nu_y max defect of the STC state y (15), default beta_ctcs (1e-4):
+%                y only counts constraint violation; CTCS already limits its
+%                growth per interval to beta_ctcs
+%          .cons max constraint violation (scaled units), default 1e-5
+%                (MOSEK equality accuracy of the subproblem is ~5e-6)
 %   Accept if: the solver reported no problem, all values finite,
 %   the nonlinear defect nu is small and no constraint of rl_cons_fcn is violated.
 
-    if nargin < 3 || isempty(tol)
-        tol.nu   = 1e-5;
-        tol.cons = 1e-6;
-    end
     p = info.params;
+    if nargin < 3 || isempty(tol)
+        tol = struct();
+    end
+    if ~isfield(tol, 'nu'),   tol.nu   = 1e-5;        end
+    if ~isfield(tol, 'nu_y'), tol.nu_y = p.beta_ctcs; end
+    if ~isfield(tol, 'cons'), tol.cons = 1e-5;        end
     X = plan.X_new;  U = plan.U_new;  s = plan.sigma_new;
     K = p.K;  n_x = p.n_x;
 
@@ -23,9 +30,11 @@ function [ok, rap] = plan_kabul(plan, info, tol)
         X_nl = X;
         X_nl(:, 2:end) = integrate_multiple(X, U, s, p);
         nu = X - X_nl;
-        rap.nu_max = max(abs(nu), [], 'all');
+        rap.nu_max = max(abs(nu(1:n_x-1, :)), [], 'all');
+        rap.nu_y   = max(abs(nu(n_x, :)));
     else
         rap.nu_max = Inf;
+        rap.nu_y   = Inf;
     end
 
     v = [];
@@ -44,6 +53,8 @@ function [ok, rap] = plan_kabul(plan, info, tol)
 
     rap.converged = info.converged;
     rap.t_f = sum(s);
-    ok = rap.finite && rap.cozucu_ok && rap.nu_max < tol.nu && rap.ihlal < tol.cons;
+    ok = rap.finite && rap.cozucu_ok && rap.nu_max < tol.nu && rap.nu_y < tol.nu_y && ...
+         rap.ihlal < tol.cons;
+    rap.tol = tol;
     rap.ok = ok;
 end

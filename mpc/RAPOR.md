@@ -439,3 +439,94 @@ Sonuç: **geçti.**
 ### Açık sorular
 - Tek aşamalı yeniden planlamada Algorithm 1, yerel optimumda `!!!` döngüsüne girebiliyor (w_tr sınırsız büyüyor). Bunu şimdilik `stall` kuralıyla dışarıdan kesiyorum. `prox_linear`'da (utils) w_tr ≥ 1e6 kontrolünün `!!!` kontrolünden önce yapılması daha doğru olurdu, ama bu `utils/` değişikliği; onayın gerekir.
 - Pratik durma eşiği (göreli 1e-3) uygun mu?
+
+---
+
+## Aşama 6 — Sürüm B (yeniden planlama + izleyici)
+
+### Ne yapıldı
+Yeniden planlamalı kapalı döngü (`replan_mode = 'none' | 'periodic' | 'event'`) yazıldı. Dört senaryoda periyodik ve olay tetiklemeli modlar çalıştırıldı. Açık döngü, Sürüm A ve Sürüm B için ortak ölçüt tablosu ve figürler üretildi.
+
+### Yeni / değişen dosyalar
+| Dosya | Açıklama |
+|---|---|
+| `mpc/ayarlar_B.m` | Sürüm B ayarları. |
+| `mpc/mpc_simule_B.m` | Yeniden planlamalı simülasyon. |
+| `mpc/plan_kabul.m` | (değişti) ν fiziksel durumlar ve y için ayrı; kısıt toleransı 1e-5. |
+| `mpc/testler/test_asama6.m` | Aşama 6 kabul testi; koşular `mpc/sonuclar/asama6/`'da önbelleğe alınır (`yeniden = true` ile baştan hesaplanır). |
+
+### Fonksiyonlar
+- **`oB = ayarlar_B(replan_mode)`** — Ayarlar: T_periyot = 2 s; olay eşiği e_esik = 5; t_tut = 0,5 s; t_bekle = 2 s; t_son = 3 s; SCP tur sınırı 30; kabul toleransları; ayrıntılı çıktı.
+- **`sim = mpc_simule_B(ref, lin, params_plan, params_real, x0, ctrl, model, oB)`** — Global bir saat ve o anki referansın yerel saati tutulur (t_glob = t_ofs + ref.t(j)). Her adımda:
+  1. Ölçüm δx ve e = ‖δx/tol‖ = √(δxᵀQδx).
+  2. Yeniden planlama testi:
+     - `periodic`: son plandan beri ≥ 2 s geçtiyse,
+     - `event`: e > e_esik durumu ≥ t_tut süredir sürüyorsa.
+     - Her iki modda da son plandan beri ≥ t_bekle olmalı ve planın kalan süresi > 3 s olmalı. İlk plan t = 0'da yapılmış sayılır.
+  3. Yeniden planlama: `sicak_baslangic` → `scp_planla(x, tahmin, params_plan, 30)` → `plan_kabul`.
+     - Kabul edilirse referans yeni plandan ve **ölçülen durumdan** başlayarak yeniden üretilir (`build_reference`), LTV model yeniden hesaplanır (`track_discretize`), yerel saat sıfırlanır.
+     - Reddedilirse eski referansla devam edilir.
+     - Her deneme kaydedilir: zaman, kalan süre, kabul, planlama süresi, ayrıklaştırma süresi, tur, durma nedeni, kabul raporu.
+  4. MPC adımı (`mpc_adim`) ve gerçek sistem adımı (`plant_step`, `params_real` ile).
+  - Planlayıcı ve izleyici rüzgârsız modeli (`params_plan`) kullanır; gerçek sistem rüzgârlı olabilir. `'none'` modunda döngü Sürüm A ile aynı işlemleri yapar.
+  - Çıktı: `t`, `x`, `du`, `u_cart`, `t_solve`, `ok`, `e`, `replan`, `refs` (kullanılan referanslar ve global ofsetleri), `n_fail`.
+
+### Kararlar ve varsayımlar
+- **Olay eşiği ve t_tut (uygulama ayrıntısı):** e_esik = 5 (Bryson birimiyle; ör. 5 m konum sapmasına karşılık), t_tut = 0,5 s. Ayarlanmadı (kapsam dışı).
+- Varsayım: Planlama süresince simülasyon bekler (gecikme yok). Planlama süresi `scp_planla` içinde ölçülür; ayrıklaştırma süresi ayrı kaydedilir.
+- Varsayım: İniş ölçütleri ilk planın son durumuna göre hesaplanır. Bütün planların bitiş koşulu aynıdır (r = 0, v = [0, 0, −5] m/s).
+- Doğrulandı: `solve_convex_problem`'deki `yalmip('clear')` izleyicinin `optimizer` nesnesini bozmuyor (test 2).
+- **Plan kabul toleransları, iki düzeltme:**
+  1. İlk denemede tek ν eşiği (1e-5) bütün durumlara uygulanıyordu. Rüzgârlı periyodik denemede 2 ve 4 s'deki planlar yalnızca y'deki ν (1.91e-05, 4.52e-05) yüzünden reddedildi; fiziksel durumlarda ν ≤ 3.8e-7'ydi. y bir ihlal sayacı ve CTCS onun aralık başına artışını β = 1e-4 ile sınırlıyor. Bu yüzden eşik ikiye ayrıldı: fiziksel durumlar için ν < 1e-5, y için ν_y < β_ctcs = 1e-4.
+  2. Kısıt toleransı 1e-6'ydı. Bozucusuz senaryoda 5 plan, ν'leri ~1e-8 olduğu halde yalnızca CTCS (5.4e-06) ve bitiş koşulu (4.8e-06) eşitliklerinin MOSEK doğruluğu yüzünden reddedildi. Tolerans 1e-5'e çıkarıldı ve bu koşu yeniden hesaplandı (eski sonuç `1_bozucu_yok_periodic_tol1e-6.mat` olarak saklandı). Diğer koşulardaki hiçbir ret kararı yalnızca kısıt ihlaline dayanmadığı için onların sonuçları değişmez.
+- **Reddedilen planların nedeni (gerçek retler).** Başlangıç hatası ve rüzgâr senaryolarındaki retlerin hepsi ν ya da ν_y nedeniyle. t = 6 s rüzgâr durumunda yeniden planlama durma kuralı kapalı ve 30 turla tekrarlandı: doğrusal alt problemin kendi sanal kontrolü (lcd ≈ 48, yani Σ|ν| ≈ 5e-3) sıfıra inmedi ve SCP `!!!` döngüsüne girdi. Bu durumdan kısıtları sağlayan bir plan bulunamıyor; sorun durma kuralında değil.
+
+### Test sonuçları (`test_asama6.m`)
+1. `'none'`, Sürüm A'yı aynen veriyor (senaryo 4): max|Δx| = 0, max|Δu| = 0, yeniden planlama 0.
+2. `yalmip('clear')` sonrası izleyici: ok = 1, δu farkı 0.
+3. Periyodik ve olay modları dört senaryoda çalıştı; MPC çözücü başarısızlığı hiçbirinde yok.
+4. Kurallar (son, düzeltilmiş koşu):
+   - 62 deneme, 11 kabul.
+   - Kalan süresi ≤ 3 s olan deneme: 0. İki deneme arası < 2 s: 0.
+   - Referans sayısı = 1 + kabul sayısı (tutarlı).
+   - Zorla ret (senaryo 2, periyodik, tol.nu = 0): 9 deneme, 0 kabul, uçuş Sürüm A ile birebir aynı (max|Δx| = 0).
+5. Ölçüt tablosu (`mpc/sonuclar/asama6_olcutler.csv`; e_pos m, e_vel m/s, ΔT MN, gimbal hızı °/s, süreler s; "yen. plan" = kabul / deneme):
+
+| Senaryo | Yöntem | e_pos | e_vel | y_f | m_f [kg] | max\|ΔT\| | gimbal hızı | MPC çözüm ort./maks. | yen. plan | planlama ort./maks. | uçuş sonu [s] |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | açık | 0.000515 | 0.000224 | 0.000847 | 90368.18 | 0.0773 | 19.06 | — | — | — | 22.6547 |
+| 1 | A | 0.000588 | 0.000654 | 0.000820 | 90368.18 | 0.0773 | 19.06 | 0.0145 / 0.0245 | — | — | 22.6547 |
+| 1 | B periyodik | 0.000280 | 0.001267 | 0.000938 | 90371.90 | 0.2238 | 33.25 | 0.0141 / 0.0218 | 8 / 9 | 5.19 / 14.37 | 22.5447 |
+| 1 | B olay | 0.000588 | 0.000654 | 0.000820 | 90368.18 | 0.0773 | 19.06 | 0.0188 / 0.0289 | 0 / 0 | — | 22.6547 |
+| 2 | açık | 40.78 | 10.33 | 48.24 | 90368.18 | 0.0773 | 19.06 | — | — | — | 22.6547 |
+| 2 | A | 6.734 | 0.2519 | 0.2023 | 90396.87 | 0.0877 | 36.77 | 0.0139 / 0.0220 | — | — | 22.6547 |
+| 2 | B periyodik | 6.734 | 0.2519 | 0.2023 | 90396.87 | 0.0877 | 36.77 | 0.0184 / 0.0312 | 0 / 9 | 17.63 / 23.20 | 22.6547 |
+| 2 | B olay | 6.734 | 0.2519 | 0.2023 | 90396.87 | 0.0877 | 36.77 | 0.0143 / 0.0207 | 0 / 9 | 12.69 / 19.32 | 22.6547 |
+| 3 | açık | 251.82 | 29.95 | 12888 | 90368.18 | 0.0773 | 19.06 | — | — | — | 22.6547 |
+| 3 | A | 86.53 | 11.34 | 67.24 | 90326.95 | 0.1172 | 21.28 | 0.0176 / 0.0438 | — | — | 22.6547 |
+| 3 | B periyodik | 77.72 | 10.33 | 49.29 | 90335.34 | 0.1323 | 28.75 | 0.0149 / 0.0464 | 2 / 9 | 11.02 / 13.42 | 22.6038 |
+| 3 | B olay | 79.06 | 10.61 | 51.81 | 90320.99 | 0.4938 | 32.83 | 0.0159 / 0.0562 | 1 / 8 | 10.95 / 13.23 | 22.5963 |
+| 4 | açık | 254.45 | 24.08 | 11172 | 90368.18 | 0.0773 | 19.06 | — | — | — | 22.6547 |
+| 4 | A | 91.63 | 12.02 | 79.94 | 90351.06 | 0.1226 | 32.35 | 0.0182 / 0.0582 | — | — | 22.6547 |
+| 4 | B periyodik | 91.63 | 12.02 | 79.94 | 90351.06 | 0.1226 | 32.35 | 0.0200 / 0.0687 | 0 / 9 | 14.28 / 22.08 | 22.6547 |
+| 4 | B olay | 91.63 | 12.02 | 79.94 | 90351.06 | 0.1226 | 32.35 | 0.0206 / 0.0659 | 0 / 9 | 17.00 / 21.10 | 22.6547 |
+
+Planlama ort./maks. bütün denemeleri (reddedilenler dahil) kapsar.
+
+Figürler (`mpc/sonuclar/figurler/`): `asama6_yorunge_xz.png` (x–h, dört yöntem), `asama6_sapma_olcusu.png` (e(t), olay eşiği, yeniden planlama anları: ○ kabul, × ret).
+
+**Gözlemler:**
+- **Bozucusuz, periyodik:** 8 plan kabul edildi. Uçuş 0.11 s kısaldı (22.5447 s), son kütle 3.7 kg arttı. Yeni plan bir öncekinden biraz farklı olduğu için referans geçişlerinde komut sıçraması büyüyor (max|ΔT| 0.077 → 0.224 MN, gimbal hızı 19 → 33 °/s).
+- **Başlangıç hatası ve ikisi birden:** Hiçbir plan kabul edilmedi, sonuç Sürüm A ile aynı. İlk denemeler ν_y yüzünden reddedildi (2.0e-4…7.1e-4, yani plan STC ihlalini β'dan fazla eksik hesaplıyor), sonrakiler fiziksel ν yüzünden.
+- **Rüzgâr:** Yalnızca ilk 1–2 plan (t ≤ 4 s) kabul edildi. Sürüm B, A'ya göre konum hatasını 86.5'ten 77.7 m'ye (periyodik) / 79.1 m'ye (olay), y_f'yi 67'den 49 / 52'ye indirdi. 6 s'den sonra sapma büyüdükçe planlayıcı uygun plan bulamıyor (ν 4e-3'ten 7e-2'ye çıkıyor) ve araç eski planla devam ediyor.
+- **Olay modu:** Bozucusuzda hiç tetiklenmedi (e < 1e-2). Senaryo 2 ve 4'te başlangıçtan beri e > 5 olduğu için t_bekle dolar dolmaz (2 s) tetikleniyor ve davranış periyodik modla aynı oluyor.
+- Yeniden planlama süresi 0.8–25 s; v1'de gecikme modeli olmadığı için simülasyon bekliyor. Gerçek zamanlı değil.
+
+Sonuç: **geçti** (kabul testlerinin hepsi). Sürüm B'nin bozucu altındaki faydası bu ayarlarla sınırlı; nedenleri yukarıda.
+
+### Açık sorular
+- Bozucu altında yeniden planların çoğu reddediliyor. İki olası neden var: (a) planlayıcı sapmış durumdan (rüzgârı bilmeden) uygun bir plan bulamıyor; (b) sıcak başlangıç, ölçülen durumdan değil eski referanstan geliyor, yani ilk aralıkta büyük bir sıçrama var. Sıcak başlangıcın ölçülen durumdan, eski girdiyle yeniden uçurularak üretilmesi denensin mi? Bu, `MPC_PLAN.md`'deki "X ince referanstan örneklenir" kararından bir sapma olur; o yüzden yapmadım.
+- ν_y eşiği (β = 1e-4) senaryo 2'nin ilk planlarını reddediyor. y'deki kusur, planın STC ihlalini eksik saydığı anlamına geliyor. Bu eşik gevşetilsin mi?
+- Referans değişiminde komut sıçraması büyüyor (bozucusuz periyodik: max|ΔT| 0.224 MN). Komut hızı kısıtları (şu an kapalı) Sürüm B'de açılsın mı?
+- Olay eşiği (5) ve t_tut (0,5 s) ayarlanmadı.
+- Senaryo 2 ve 4'te olay modu, başlangıç hatası yüzünden periyodikle aynı davranıyor. Eşik e'nin mutlak değerine değil artışına mı bakmalı?
