@@ -8,7 +8,9 @@ function sim = mpc_simule_B(ref, lin, params_plan, params_real, x0, ctrl, model,
 %   ctrl        : tracking MPC (mpc_kur), model: track_model
 %   oB          : settings (ayarlar_B); oB.replan_mode = 'none' gives version A;
 %                 oB.yere_temas (default true): stop at ground contact as in
-%                 mpc_simule (linear interpolation inside the step, temas_ara)
+%                 mpc_simule (linear interpolation inside the step, temas_ara);
+%                 oB.sicak_yontem (default 'referans'): warm start method of
+%                 sicak_baslangic ('referans' | 'sapma_sonum')
 %
 %   Each step j of the current reference (local time ref.t(j), global time
 %   t_ofs + ref.t(j)):
@@ -30,6 +32,11 @@ function sim = mpc_simule_B(ref, lin, params_plan, params_real, x0, ctrl, model,
     mode = oB.replan_mode;
     K = params_plan.K;
     yere_temas = ~isfield(oB, 'yere_temas') || oB.yere_temas;
+    if isfield(oB, 'sicak_yontem') && ~isempty(oB.sicak_yontem)
+        sicak_yontem = oB.sicak_yontem;
+    else
+        sicak_yontem = 'referans';
+    end
     temas = false;
     alpha = NaN;
 
@@ -78,7 +85,7 @@ function sim = mpc_simule_B(ref, lin, params_plan, params_real, x0, ctrl, model,
 
         if do_replan
             t_last = t_glob;
-            guess = sicak_baslangic(ref, ref.t(j), x, K, params_plan);
+            guess = sicak_baslangic(ref, ref.t(j), x, K, params_plan, sicak_yontem);
             [plan, info] = scp_planla(x, guess, params_plan, oB.tur);
             [ok_p, rap] = plan_kabul(plan, info, oB.kabul_tol);
             t_disc = NaN;

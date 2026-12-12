@@ -16,6 +16,10 @@ function oB = ayarlar_B(replan_mode)
     % Earlier setting: oB.kabul_tol = [] -> plan_kabul defaults,
     % nu_y = beta_ctcs = 1e-4 (Faz 1 and the IP-1 baseline).
     oB.kabul_tol   = struct('nu_y', 1e-3);
+    % warm start of a replanning (sicak_baslangic): 'referans' (Faz 1 method,
+    % rest of the old plan) | 'sapma_sonum' (measured deviation faded out
+    % linearly in time along the nodes)
+    oB.sicak_yontem = 'referans';
     oB.yere_temas  = true;    % stop the simulation at ground contact (x(4) <= 0)
     oB.verbose     = true;
 end

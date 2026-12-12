@@ -718,3 +718,165 @@ Bu plandan sonra hata olay eşiğinin altında kaldığı için yeni bir yeniden
 ### Açık sorular
 - Senaryo 1'de B periyodiğin y_f'si (9.38e-04) A'nınkinden (8.20e-04) biraz büyük. Bu durum Faz 1'den beri var ve İP-2 ile ilgili değil. Karar noktası açısından göz ardı edilebilir mi?
 - Plan değişiminde max|ΔT| ~0.21 MN'ye çıkıyor. Komut hızı kısıtları kapalı kalmaya devam etsin mi (6.3 kararı)?
+
+## İP-3 — Sapma sönümlü sıcak başlangıç
+
+> **Karar noktası: iyileşme yok.** Senaryo 3 ve 4'te kabul sayıları İP-2 ile aynı (3: 2/9 ve 1/8; 4: 1/9 ve 1/8). Fiziksel ν yüzünden yapılan ret sayısı da değişmedi (3: 7 ve 7; 4: 8 ve 7). e_pos senaryo 3'te biraz azaldı (73.18 → 72.67 m periyodik, 74.47 → 71.96 m olay), senaryo 4'te biraz arttı (80.80 → 81.10 m, iki modda da). **Senaryo 2 kötüleşti:** kabul 8/9 → 1/9 (periyodik), 1/1 → 1/2 (olay); e_pos 0.0007 / 0.0005 m → 0.0029 m. Varsayılan `'referans'` olarak kaldı. D4'e ya da başka bir deneye geçilmedi.
+
+### Ne yapıldı
+`sicak_baslangic`'e ikinci bir ilk tahmin yöntemi eklendi: ölçülen sapma, düğümler boyunca zamanla doğrusal olarak sıfıra indiriliyor. Sürüm B bu yöntemle 4 senaryo × 2 modda koşuldu ve İP-2 ile karşılaştırıldı.
+
+### Yeni / değişen dosyalar
+- `mpc/sicak_baslangic.m`: isteğe bağlı 6. girdi `yontem` = `'referans'` (varsayılan, Faz 1 davranışı birebir) | `'sapma_sonum'`. `'sapma_sonum'`da düğüm zamanları tn, U ve σ `'referans'` ile aynı. X_eski, eski planın tn(k) anındaki durumu (`x_simdi` yazılmadan önceki X):
+  - Δx₀ = x_şimdi(1:14) − X_eski(1:14, 1)
+  - s_k = (tn(k) − tn(1)) / (tn(K) − tn(1))
+  - X(1:14, k) = X_eski(1:14, k) + (1 − s_k)·Δx₀
+  - k = 2..K için X(8:11, k) birim uzunluğa normalize edilir
+  - X(:, 1) = x_şimdi. y (15. durum) eskisi gibi işlenir: yeniden tabanlanır ve X(15, 1) = 0.
+- `mpc/ayarlar_B.m`: `oB.sicak_yontem = 'referans'` (varsayılan değişmedi).
+- `mpc/mpc_simule_B.m`: `sicak_baslangic`'e `oB.sicak_yontem` geçiriliyor. Alan yoksa ya da boşsa `'referans'` kullanılıyor.
+- `mpc/testler/test_sapma_sonum.m` (yeni): birim testler B1 ve B2, 4 senaryo × (B periyodik, B olay) `'sapma_sonum'` ile, kontroller (1)–(4), karşılaştırma tablosu, yeniden planlama kayıtları (İP-2 ile yan yana) ve ν retlerinin sayımı. Önbellek `mpc/sonuclar/sapma_sonum/` (`yeniden` bayrağı). Çıktılar: `mpc/sonuclar/sapma_sonum_olcutler.csv` ve `mpc/sonuclar/sapma_sonum.mat` (`T`, `sims`, `s_old`, `unit`). Log: `mpc/sonuclar/test_sapma_sonum_log.txt`.
+
+### Kararlar ve varsayımlar
+- **Varsayım (B1'in biçimi):** İş paketindeki B1 koşulları kendi içinde iki yerde çelişiyor, bu yüzden yazıldığı gibi sağlanamıyor:
+  - "X(:,1) == x_simdi (tam)" ile "y eskisi gibi, X(15,1) = 0" birlikte sağlanamaz, çünkü ölçülen x(15) = 1.789e-01.
+  - "X(1:14,K) == referans (tam)" ile "k = 2..K için kuaterniyonu normalize et" birlikte sağlanamaz, çünkü eski planın son düğümündeki kuaterniyon tam birim değil (|q_K| − 1 = 4.582e-11).
+
+  Kod formülü yazıldığı gibi uyguluyor. B1 bu iki kuralla tutarlı ve yine tam eşitlik isteyen biçimde kontrol edildi:
+  - 1. düğüm: X(1:14,1) == x_şimdi(1:14), X(15,1) == 0 ve X(:,1) `'referans'` ile aynı;
+  - K. düğüm: kuaterniyon dışındaki durumlar `'referans'` ile tam eşit, kuaterniyon q_ref,K/‖q_ref,K‖ ile tam eşit.
+- **Varsayım:** B2'de ν, `plan_kabul`'deki gibi X(1:14, 2:K) − integrate_multiple(X, U, σ). Planlayıcı parametrelerinin zaman alanları `scp_planla`'daki gibi ilk tahminin σ'sından ayarlandı.
+- Kontrol (2) için `'referans'` koşusu önbelleğe alındı: `sapma_sonum/2_baslangic_hatasi_periodic_referans.mat`.
+- Planlama süreleri duvar saati süresidir; İP-2'deki gibi ~%10–15'lik farklar anlamlı sayılmamalı.
+
+### Test sonuçları (`test_sapma_sonum.m`, hepsi geçti)
+**Birim testler** (senaryo 2, t = 2 s; ölçülen durum taban A koşusunun 21. adımı; referans ilk plan):
+- Varsayılan çağrı `'referans'` ile birebir aynı ilk tahmini veriyor.
+- **B1** ✔: 1. düğüm koşulları sağlanıyor; K. düğüm normalize kuaterniyon dışında `'referans'` ile aynı (max|X(1:14,K) − referans| = 4.582e-11 ve bu fark tamamen |q_K| − 1'den geliyor); k = 2..K için max|‖q_k‖ − 1| = 1.110e-16. tn, U ve σ iki yöntemde aynı.
+- **B2** ✔: max|ν| `'referans'`ta 1.874e-02, `'sapma_sonum'`da 1.173e-02 (küçük). **Ama toplam Σ|ν| 8.667e-02'den 2.005e-01'e çıkıyor.** `'referans'`ta kusur yalnızca 1. aralıkta, `'sapma_sonum'` ise onu bütün aralıklara yayıyor:
+
+| aralık k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| referans max\|ν\| | 1.87e-02 | 2.52e-07 | 1.10e-07 | 1.24e-08 | 1.08e-08 | 1.32e-08 | 1.92e-08 | 4.34e-09 | 1.02e-08 | 1.33e-08 | 3.44e-10 | 1.96e-09 | 5.60e-11 | 1.56e-10 |
+| sapma_sonum max\|ν\| | 4.71e-03 | 4.67e-03 | 1.07e-02 | 1.17e-02 | 8.65e-03 | 5.14e-03 | 3.47e-03 | 4.99e-03 | 5.44e-03 | 4.15e-03 | 3.13e-03 | 2.34e-03 | 8.02e-04 | 8.24e-04 |
+
+**Kontroller:**
+1. Birim testler B1 ve B2 geçti. ✔
+2. **Eski yöntem korunuyor:** senaryo 2, B periyodik, `'referans'`: İP-2 kaydıyla max|Δx| = 0, 8/9 kabul (İP-2: 8/9). ✔
+3. Yeni koşularda kabul edilen planların hepsinde `cozucu_ok`, ν < 1e-5, ν_y < 1e-3, ihlal < 1e-5. ✔
+4. **Senaryo 1:** periyodikte İP-2'den farklı (max|Δx| = 1.495e-03; 8/9 → 3/9 kabul). Olayda yeniden planlama yok, max|Δx| = 0. Bozucu yokken ölçülen sapma küçük, ama `'sapma_sonum'` ilk tahmini planlayıcıyı farklı bir noktaya götürüyor. t ≥ 8 s'deki planlar ihlal 1.0e-05–1.5e-05 ile (eşik 1e-5) `stall` durmasıyla reddediliyor.
+
+### Karşılaştırma tablosu (temas anında; "İP-2" = ν_y tol 1e-3 + `'referans'`, "İP-3" = ν_y tol 1e-3 + `'sapma_sonum'`)
+
+| Senaryo | Yöntem | kabul/deneme | e_pos [m] | e_vel [m/s] | v_dikey [m/s] | v_yatay [m/s] | y_f | max\|ΔT\| [MN] | max gimbal hızı [°/s] | planlama ort. [s] | planlama en uzun [s] | t_son [s] |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 bozucu yok | A (taban) | – | 0.0006 | 0.0007 | −5.0000 | 0.0007 | 0.00082 | 0.0773 | 19.0594 | – | – | 22.6547 |
+| 1 bozucu yok | B periyodik İP-2 | 8/9 | 0.0003 | 0.0013 | −4.9999 | 0.0013 | 0.00094 | 0.2238 | 33.2469 | 5.46 | 15.33 | 22.5447 |
+| 1 bozucu yok | B periyodik İP-3 | 3/9 | 0.0022 | 0.0023 | −5.0001 | 0.0023 | 0.00094 | 0.2164 | 33.4412 | 5.50 | 12.44 | 22.5355 |
+| 1 bozucu yok | B olay İP-2 | 0/0 | 0.0006 | 0.0007 | −5.0000 | 0.0007 | 0.00082 | 0.0773 | 19.0594 | – | – | 22.6547 |
+| 1 bozucu yok | B olay İP-3 | 0/0 | 0.0006 | 0.0007 | −5.0000 | 0.0007 | 0.00082 | 0.0773 | 19.0594 | – | – | 22.6547 |
+| 2 başlangıç hatası | A (taban) | – | 6.7323 | 0.2718 | −5.1012 | 0.2522 | 0.20217 | 0.0877 | 36.7661 | – | – | 22.6487 |
+| 2 başlangıç hatası | B periyodik İP-2 | 8/9 | 0.0007 | 0.0007 | −4.9999 | 0.0007 | 0.18023 | 0.2123 | 36.7661 | 6.65 | 16.10 | 22.6620 |
+| 2 başlangıç hatası | B periyodik İP-3 | 1/9 | 0.0029 | 0.0060 | −5.0060 | 0.0003 | 0.18090 | 0.2288 | 36.7661 | 6.70 | 15.41 | 22.6633 |
+| 2 başlangıç hatası | B olay İP-2 | 1/1 | 0.0005 | 0.0002 | −4.9999 | 0.0002 | 0.18020 | 0.2123 | 36.7661 | 11.50 | 11.50 | 22.7204 |
+| 2 başlangıç hatası | B olay İP-3 | 1/2 | 0.0029 | 0.0060 | −5.0060 | 0.0003 | 0.18090 | 0.2288 | 36.7661 | 13.45 | 14.88 | 22.6633 |
+| 3 rüzgâr | A (taban) | – | 81.9240 | 11.7240 | −10.8194 | 10.1778 | 64.232 | 0.1172 | 21.2833 | – | – | 22.2320 |
+| 3 rüzgâr | B periyodik İP-2 | 2/9 | 73.1786 | 11.1408 | −11.1703 | 9.2761 | 47.113 | 0.1323 | 28.7525 | 12.05 | 14.58 | 22.1487 |
+| 3 rüzgâr | B periyodik İP-3 | 2/9 | 72.6707 | 10.8626 | −11.0187 | 9.0427 | 45.532 | 0.2145 | 30.9921 | 13.44 | 18.87 | 22.1346 |
+| 3 rüzgâr | B olay İP-2 | 1/8 | 74.4670 | 11.2428 | −11.0897 | 9.4507 | 49.211 | 0.4938 | 32.8266 | 11.62 | 13.95 | 22.1456 |
+| 3 rüzgâr | B olay İP-3 | 1/8 | 71.9611 | 11.1132 | −11.2390 | 9.1967 | 44.468 | 0.8196 | 36.7803 | 10.72 | 15.59 | 22.1674 |
+| 4 ikisi | A (taban) | – | 86.7639 | 12.2484 | −10.8846 | 10.7422 | 76.215 | 0.1226 | 32.3473 | – | – | 22.2314 |
+| 4 ikisi | B periyodik İP-2 | 1/9 | 80.8006 | 12.1737 | −11.4715 | 10.3110 | 63.373 | 0.2196 | 32.3473 | 11.88 | 14.86 | 22.2542 |
+| 4 ikisi | B periyodik İP-3 | 1/9 | 81.1037 | 12.3307 | −11.6557 | 10.3802 | 63.904 | 0.1915 | 32.3473 | 15.03 | 24.19 | 22.2865 |
+| 4 ikisi | B olay İP-2 | 1/8 | 80.8006 | 12.1737 | −11.4715 | 10.3110 | 63.373 | 0.2196 | 32.3473 | 12.46 | 15.66 | 22.2542 |
+| 4 ikisi | B olay İP-3 | 1/8 | 81.1037 | 12.3307 | −11.6557 | 10.3802 | 63.904 | 0.1915 | 32.3473 | 12.64 | 19.39 | 22.2865 |
+
+İP-3 koşularının hepsinde temas var; yalnızca senaryo 1 olay koşusunda temas yok (h_son = 9.4e-07, ölçekli).
+
+**ν ≥ 1e-5 ile reddedilen plan sayısı (İP-2 → İP-3):** senaryo 1: periyodik 1 → 1, olay 0 → 0; senaryo 2: periyodik 1 → 2, olay 0 → 1; senaryo 3: periyodik 7 → 7, olay 7 → 7; senaryo 4: periyodik 8 → 8, olay 7 → 7.
+
+### Yeniden planlama kayıtları (her hücre: İP-2 / İP-3)
+
+**Senaryo 2, B periyodik** (İP-2 8/9, İP-3 1/9)
+
+| t [s] | kabul | ν | ν_y | ihlal | tur | durma | planlama [s] |
+|---|---|---|---|---|---|---|---|
+| 2.00 | 1 / 0 | 1.36e-07 / 1.52e-05 | 1.96e-04 / 1.54e-04 | 0 / 0 | 10 / 10 | dJ / dJ | 11.60 / 12.53 |
+| 4.00 | 1 / 1 | 4.42e-07 / 6.94e-07 | 1.02e-04 / 5.81e-04 | 0 / 0 | 15 / 13 | dJ / dJ | 16.10 / 15.41 |
+| 6.00 | 1 / 0 | 2.10e-08 / 2.58e-08 | 4.63e-06 / 9.11e-08 | 6.6e-06 / 2.7e-04 | 3 / 3 | stall / stall | 5.25 / 2.75 |
+| 8.00 | 1 / 0 | 2.10e-08 / 6.82e-08 | 4.63e-06 / 9.15e-08 | 6.6e-06 / 7.6e-05 | 3 / 3 | stall / stall | 5.21 / 3.71 |
+| 10.00 | 1 / 0 | 5.29e-08 / 4.63e-08 | 4.63e-06 / 9.08e-08 | 6.6e-06 / 7.6e-05 | 3 / 3 | stall / stall | 5.22 / 3.77 |
+| 12.00 | 0 / 0 | 1.25e-05 / 3.75e-05 | 9.03e-05 / 2.92e-05 | 0 / 0 | 7 / 8 | dJ / dJ | 7.86 / 11.21 |
+| 14.00 | 1 / 0 | 2.67e-08 / 1.88e-08 | 1.90e-06 / 9.43e-09 | 6.7e-06 / 2.2e-05 | 3 / 3 | stall / stall | 4.71 / 4.38 |
+| 16.00 | 1 / 0 | 8.67e-08 / 1.54e-08 | 1.51e-07 / 9.43e-09 | 0 / 2.2e-05 | 1 / 3 | dJ / stall | 2.15 / 3.21 |
+| 18.00 | 1 / 0 | 1.01e-07 / 1.25e-08 | 1.73e-07 / 3.31e-09 | 0 / 2.2e-05 | 1 / 3 | dJ / stall | 1.73 / 3.29 |
+
+**Senaryo 2, B olay** (İP-2 1/1, İP-3 1/2): İP-3'te t = 2.00 s planı ν = 1.52e-05 ile reddediliyor (10 tur, dJ, 12.03 s), t = 4.00 s planı kabul ediliyor (ν = 6.94e-07, ν_y = 5.81e-04, 13 tur, dJ, 14.88 s). İP-2'de t = 2.00 s planı kabul edilmişti (ν = 1.36e-07).
+
+**Senaryo 3, B periyodik** (2/9 / 2/9)
+
+| t [s] | kabul | ν | ν_y | ihlal | tur | durma | planlama [s] |
+|---|---|---|---|---|---|---|---|
+| 2.00 | 1 / 1 | 3.06e-07 / 3.01e-07 | 1.91e-05 / 1.60e-05 | 0 / 0 | 11 / 10 | dJ / stall | 11.97 / 13.85 |
+| 4.00 | 1 / 1 | 3.76e-07 / 8.17e-07 | 4.52e-05 / 3.34e-05 | 0 / 0 | 13 / 14 | dJ / dJ | 14.58 / 16.46 |
+| 6.00 | 0 / 0 | 3.85e-03 / 3.50e-03 | 2.72e-05 / 3.91e-05 | 0 / 0 | 12 / 11 | stall / alg1 | 13.79 / 15.48 |
+| 8.00 | 0 / 0 | 7.97e-03 / 7.63e-03 | 1.75e-04 / 1.15e-03 | 0 / 0 | 10 / 7 | dJ / dJ | 10.90 / 8.95 |
+| 10.00 | 0 / 0 | 9.83e-03 / 9.34e-03 | 5.40e-05 / 1.22e-04 | 0 / 0 | 12 / 12 | dJ / dJ | 13.57 / 15.78 |
+| 12.00 | 0 / 0 | 1.51e-02 / 1.36e-02 | 1.83e-04 / 5.18e-04 | 0 / 0 | 10 / 16 | dJ / alg1 | 12.46 / 18.87 |
+| 14.00 | 0 / 0 | 2.86e-02 / 1.95e-02 | 2.68e-02 / 4.43e-02 | 0 / 0 | 7 / 6 | alg1 / alg1 | 10.87 / 10.10 |
+| 16.00 | 0 / 0 | 4.87e-02 / 4.77e-02 | 1.23e-02 / 4.75e-02 | 0 / 0 | 7 / 7 | alg1 / alg1 | 9.89 / 10.03 |
+| 18.00 | 0 / 0 | 6.27e-02 / 5.84e-02 | 4.65e-01 / 4.45e-01 | 0 / 0 | 7 / 8 | alg1 / alg1 | 10.43 / 11.41 |
+
+**Senaryo 3, B olay** (1/8 / 1/8)
+
+| t [s] | kabul | ν | ν_y | ihlal | tur | durma | planlama [s] |
+|---|---|---|---|---|---|---|---|
+| 3.80 | 1 / 1 | 2.72e-07 / 1.06e-06 | 6.01e-05 / 9.41e-05 | 0 / 0 | 13 / 13 | dJ / dJ | 13.23 / 15.59 |
+| 6.80 | 0 / 0 | 5.96e-03 / 5.06e-03 | 8.67e-05 / 1.05e-04 | 0 / 0 | 10 / 10 | dJ / dJ | 10.59 / 12.38 |
+| 8.80 | 0 / 0 | 7.92e-03 / 7.68e-03 | 2.64e-04 / 1.05e-04 | 0 / 0 | 12 / 8 | dJ / dJ | 11.86 / 11.18 |
+| 10.80 | 0 / 0 | 1.22e-02 / 1.06e-02 | 7.25e-05 / 3.04e-04 | 0 / 0 | 13 / 10 | dJ / dJ | 13.95 / 11.54 |
+| 12.80 | 0 / 0 | 1.37e-02 / 1.43e-02 | 6.46e-03 / 5.51e-03 | 0 / 0 | 6 / 5 | alg1 / alg1 | 9.27 / 9.24 |
+| 14.80 | 0 / 0 | 3.70e-02 / 1.95e-02 | 2.72e-03 / 1.17e-01 | 0 / 0 | 9 / 3 | alg1 / alg1 | 11.55 / 6.82 |
+| 16.80 | 0 / 0 | 5.31e-02 / 3.05e-02 | 7.98e-03 / 1.76e-01 | 0 / 0 | 10 / 4 | alg1 / alg1 | 12.34 / 7.52 |
+| 18.80 | 0 / 0 | 7.30e-02 / 6.89e-02 | 8.96e-01 / 8.03e-01 | 0 / 0 | 8 / 8 | alg1 / alg1 | 10.15 / 11.48 |
+
+**Senaryo 4, B periyodik** (1/9 / 1/9)
+
+| t [s] | kabul | ν | ν_y | ihlal | tur | durma | planlama [s] |
+|---|---|---|---|---|---|---|---|
+| 2.00 | 1 / 1 | 2.17e-06 / 1.60e-06 | 5.13e-04 / 2.27e-04 | 0 / 0 | 10 / 14 | dJ / alg1 | 11.61 / 17.22 |
+| 4.00 | 0 / 0 | 8.70e-05 / 3.16e-04 | 1.87e-04 / 6.39e-05 | 0 / 0 | 14 / 20 | dJ / dJ | 14.43 / 24.19 |
+| 6.00 | 0 / 0 | 4.18e-03 / 3.10e-03 | 6.81e-05 / 5.84e-05 | 0 / 0 | 9 / 15 | dJ / dJ | 9.72 / 17.69 |
+| 8.00 | 0 / 0 | 8.48e-03 / 8.19e-03 | 2.97e-05 / 3.27e-04 | 0 / 0 | 13 / 11 | dJ / dJ | 14.86 / 12.46 |
+| 10.00 | 0 / 0 | 1.06e-02 / 1.01e-02 | 2.10e-05 / 3.41e-04 | 0 / 0 | 13 / 10 | dJ / dJ | 12.71 / 12.35 |
+| 12.00 | 0 / 0 | 1.64e-02 / 1.53e-02 | 3.38e-04 / 3.89e-04 | 0 / 0 | 11 / 16 | alg1 / stall | 13.53 / 20.70 |
+| 14.00 | 0 / 0 | 3.23e-02 / 1.96e-02 | 3.52e-02 / 2.57e-02 | 0 / 0 | 9 / 6 | alg1 / alg1 | 12.26 / 9.58 |
+| 16.00 | 0 / 0 | 4.09e-02 / 4.39e-02 | 1.52e-02 / 1.87e-02 | 0 / 0 | 5 / 8 | alg1 / alg1 | 7.65 / 11.25 |
+| 18.00 | 0 / 0 | 6.76e-02 / 6.29e-02 | 6.38e-01 / 4.69e-01 | 0 / 0 | 7 / 7 | alg1 / alg1 | 10.17 / 9.80 |
+
+**Senaryo 4, B olay** (1/8 / 1/8). İP-3'te olay zamanları kaydı: 5.90, 7.90, … s.
+
+| İP-2 t [s] | kabul | ν | ν_y | tur | durma | planlama [s] | İP-3 t [s] | kabul | ν | ν_y | tur | durma | planlama [s] |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2.00 | 1 | 2.17e-06 | 5.13e-04 | 10 | dJ | 11.49 | 2.00 | 1 | 1.60e-06 | 2.27e-04 | 14 | alg1 | 19.39 |
+| 6.00 | 0 | 4.18e-03 | 6.81e-05 | 9 | dJ | 9.80 | 5.90 | 0 | 2.79e-03 | 6.30e-05 | 14 | dJ | 18.03 |
+| 8.00 | 0 | 8.48e-03 | 2.97e-05 | 13 | dJ | 15.66 | 7.90 | 0 | 8.58e-03 | 7.76e-05 | 11 | dJ | 13.37 |
+| 10.00 | 0 | 1.06e-02 | 2.10e-05 | 13 | dJ | 14.29 | 9.90 | 0 | 9.80e-03 | 2.02e-04 | 10 | dJ | 13.04 |
+| 12.00 | 0 | 1.64e-02 | 3.38e-04 | 11 | alg1 | 15.54 | 11.90 | 0 | 1.41e-02 | 1.97e-03 | 5 | alg1 | 8.41 |
+| 14.00 | 0 | 3.23e-02 | 3.52e-02 | 9 | alg1 | 13.72 | 13.90 | 0 | 1.43e-02 | 3.32e-02 | 6 | alg1 | 9.29 |
+| 16.00 | 0 | 4.09e-02 | 1.52e-02 | 5 | alg1 | 8.26 | 15.90 | 0 | 4.67e-02 | 4.64e-02 | 6 | alg1 | 9.24 |
+| 18.00 | 0 | 6.76e-02 | 6.38e-01 | 7 | alg1 | 10.95 | 17.90 | 0 | 5.63e-02 | 3.96e-01 | 7 | alg1 | 10.36 |
+
+Bu koşularda bütün ihlal değerleri 0.
+
+### Yorum
+- **Asıl soru, yani fiziksel ν retleri azaldı mı: hayır.** Rüzgârlı senaryolarda t ≥ 4–6 s'deki planlar yine ν ≈ 3e-03 … 7e-02 ile reddediliyor; ret sayıları aynı, ν değerleri yalnızca %5–40 kadar değişiyor. Demek ki bu retlerin nedeni ilk tahmindeki sıçrama değil. Sıcak başlangıçtan bağımsız bir neden var: SCP, rüzgârı görmeyen modelle 15 düğümde dinamik olarak tutarlı bir plan bulamadan duruyor (dJ / alg1).
+- **Bedel:** Sapmayı doğrusal olarak yaymak dinamiğe uymuyor. İlk tahminin toplam kusuru 2.3 kat artıyor (Σ|ν| 8.67e-02 → 2.01e-01). Senaryo 2'de planlayıcı t = 2 s'de ν = 1.52e-05'te (eşik 1e-5) kalıyor. Sonraki planlar `stall` ile ihlal 2.2e-05–2.7e-04 düzeyinde bitiyor ve reddediliyor. Sonuçta e_pos 0.0007 m'den 0.0029 m'ye, dikey hız −4.9999'dan −5.0060 m/s'ye kötüleşiyor. Senaryo 3'teki küçük e_pos kazancına max|ΔT| artışı eşlik ediyor (olay: 0.4938 → 0.8196 MN).
+
+**Sunum için tek cümle:** Sapma sönümlü sıcak başlangıç eklendi → ilk tahminin en büyük dinamik kusuru 1.87e-02'den 1.17e-02'ye indi, ama toplam kusur 8.67e-02'den 2.01e-01'e çıktı. Rüzgârlı senaryolarda kabul sayısı değişmedi (senaryo 4'te 1/9 ve 1/8). Başlangıç hatasında kabul 8/9'dan 1/9'a düştü, e_pos 0.0007 m'den 0.0029 m'ye çıktı.
+
+### Açık sorular
+- **Varsayılan `'sapma_sonum'` olsun mu? Önerilmez.** Kabul sayısı hiçbir senaryoda artmadı, senaryo 2 belirgin biçimde kötüleşti, rüzgârlı senaryolarda ν retleri aynı kaldı. Varsayılan `'referans'` olarak kaldı.
+- B1'in yukarıdaki biçimde yorumlanması (y'nin yeniden tabanlanması ve son düğümde kuaterniyonun normalize edilmesi) uygun mu?
+- Rüzgârlı senaryolarda ν retlerinin nedeni sıcak başlangıç değil. Sıradaki deneme D4 mü (ölçülen durumdan eski girdilerle uçurma), yoksa D2 / D3 mü? Kullanıcının kararı bekleniyor.
+- Senaryo 2 ve 1'de birçok ret ihlalin 1e-5 eşiğinin hemen üstünde (1.0e-05–2.7e-04) kalmasından, `stall` ile bitiyor. İP-2'de aynı planlar 6.6e-06 ile eşiğin altındaydı. Bu eşiğin hassasiyeti ayrıca konuşulmalı mı?
