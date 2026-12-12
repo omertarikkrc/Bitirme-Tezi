@@ -68,7 +68,9 @@ for i = 1:4
         else
             fprintf('%s / B %s:\n', S(i).ad, modes{m});
             t0 = tic;
-            sim = mpc_simule_B(ref, lin, params_plan, S(i).params_real, x0, ctrl, model, ayarlar_B(modes{m}));
+            oB = ayarlar_B(modes{m});
+            oB.kabul_tol = [];        % baseline: plan_kabul defaults (nu_y = 1e-4)
+            sim = mpc_simule_B(ref, lin, params_plan, S(i).params_real, x0, ctrl, model, oB);
             sim.t_wall = toc(t0);
             save(f_run, 'sim');
             sims{i, 2 + m} = sim;

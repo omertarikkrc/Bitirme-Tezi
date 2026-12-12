@@ -7,6 +7,8 @@ function M = mpc_olcutler(sim, x_target, params)
 %
 %   M.e_pos [m], M.e_vel [m/s]     norms of final position / velocity error
 %   M.r_f, M.v_f                   final position / velocity [m], [m/s]
+%   M.v_dikey [m/s]                final vertical velocity (signed, down < 0)
+%   M.v_yatay [m/s]                final horizontal speed norm(v_x, v_y)
 %   M.y_f                          final STC violation state
 %   M.m_f [kg], M.fuel [kg]        final mass and propellant used
 %   M.dT_max [MN]                  largest thrust change between steps
@@ -24,6 +26,8 @@ function M = mpc_olcutler(sim, x_target, params)
     M.v_f   = xf(5:7)*r_s;
     M.e_pos = norm(xf(2:4) - x_target(2:4))*r_s;
     M.e_vel = norm(xf(5:7) - x_target(5:7))*r_s;
+    M.v_dikey = xf(7)*r_s;
+    M.v_yatay = norm(xf(5:6))*r_s;
     M.y_f   = xf(15);
     M.m_f   = xf(1)*m_s;
     M.fuel  = (sim.x(1, 1) - xf(1))*m_s;

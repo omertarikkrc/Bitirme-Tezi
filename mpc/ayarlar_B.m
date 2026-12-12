@@ -11,7 +11,11 @@ function oB = ayarlar_B(replan_mode)
     oB.t_bekle     = 2.0;     % [s] minimum time between two (re)plans
     oB.t_son       = 3.0;     % [s] no replanning in the last t_son seconds of the plan
     oB.tur         = 30;      % SCP iteration limit per replanning
-    oB.kabul_tol   = [];      % plan_kabul tolerances ([] = defaults)
+    % plan_kabul tolerances; missing fields get the plan_kabul defaults
+    % (nu = 1e-5, cons = 1e-5). STC-counter defect tolerance relaxed to 1e-3.
+    % Earlier setting: oB.kabul_tol = [] -> plan_kabul defaults,
+    % nu_y = beta_ctcs = 1e-4 (Faz 1 and the IP-1 baseline).
+    oB.kabul_tol   = struct('nu_y', 1e-3);
     oB.yere_temas  = true;    % stop the simulation at ground contact (x(4) <= 0)
     oB.verbose     = true;
 end

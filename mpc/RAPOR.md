@@ -605,3 +605,116 @@ y_f (temas anında): senaryo 2'de açık döngü 22.596, A/B 0.20217; senaryo 3'
 
 ### Açık sorular
 - Temas anındaki e_vel artık "yere çarpma hızına" karşılık geliyor (rüzgârlı MPC koşularında 11–12 m/s). Ölçüt olarak dikey ve yatay bileşenler ayrı ayrı raporlansın mı?
+
+## İP-2 — ν_y eşiğini gevşetme
+
+> **Karar noktası:** y_f yalnızca **senaryo 1, B periyodik**'te Sürüm A'dan (taban) kötü: 9.3824e-04'e karşı 8.2038e-04. Bu koşu tabanla birebir aynı (max|Δx| = 0). Fark ν_y eşiğinden gelmiyor; Faz 1'den beri var. Bozucu olan senaryolarda (2, 3, 4) yeni B'nin y_f'si iki modda da A'nınkinden küçük ya da ona eşit.
+
+### Ne yapıldı
+Sürüm B'nin plan kabulünde STC sayacı kusuru (ν_y) toleransı 1e-4'ten 1e-3'e çıkarıldı. Fiziksel kusur (ν < 1e-5) ve kısıt ihlali (< 1e-5) eşikleri değişmedi. Temas anındaki hız artık dikey ve yatay olarak ayrı raporlanıyor (İP-1 açık sorusu).
+
+### Yeni / değişen dosyalar
+- `mpc/ayarlar_B.m`: varsayılan `oB.kabul_tol = struct('nu_y', 1e-3)`. Eksik alanları `plan_kabul` varsayılanla dolduruyor (ν = 1e-5, ihlal = 1e-5). Eski ayar `oB.kabul_tol = []` (ν_y = beta_ctcs = 1e-4) seçenek olarak kalıyor. `plan_kabul.m` değişmedi.
+- `mpc/mpc_olcutler.m`: `M.v_dikey = x_f(7)·r_s` [m/s] (işaretli, aşağı negatif; plan −5 m/s), `M.v_yatay = ‖x_f(5:6)‖·r_s` [m/s].
+- `mpc/olcut_tablosu.m`: `v_dikey`, `v_yatay` sütunları (M'de yoksa NaN). Var olan sütunlar değişmedi.
+- `mpc/testler/test_yere_temas.m`: B koşularında `oB.kabul_tol = []` sabitlendi. Böylece taban tablosu yeni varsayılandan etkilenmiyor. Test önbellekten yeniden çalıştırıldı: beş kabul ölçütü geçti, `taban_olcutler.csv` / `taban.mat` yeni sütunlarla yazıldı.
+- `mpc/testler/test_nu_y_esigi.m` (yeni): 4 senaryo × (B periyodik, B olay) yeni varsayılanla koşuluyor. Önbellek `mpc/sonuclar/nu_y_esigi/` altında (`yeniden` bayrağı). A ve açık döngü `taban.mat`'tan alınıyor. Çıktılar: `mpc/sonuclar/nu_y_esigi_olcutler.csv`, `mpc/sonuclar/nu_y_esigi.mat` (`T`, `sims`, `s_old`); log `mpc/sonuclar/test_nu_y_esigi_log.txt`.
+
+### Kararlar ve varsayımlar
+- **Varsayım:** Kontrol (3)'teki "t = 2 s'deki plan" kaydı |t − 2| < 1e-9 ile bulundu. Olay modunda da ilk yeniden planlama t = 2 s'de tetikleniyor.
+- **Varsayım:** Kontrol (2)'nin eski ayarlı koşusu da önbelleğe alındı (`nu_y_esigi/2_baslangic_hatasi_periodic_eski_tol.mat`). `yeniden = true` ile yeniden koşuluyor.
+- Planlama süreleri duvar saati süresidir ve koşudan koşuya değişir. Senaryo 1 ve 3'te yörüngeler tabanla birebir aynı, ama ortalama planlama süresi 4.97 → 5.46 s ve 10.42 → 12.05 s çıktı. Bu yüzden ~%10–15'lik süre farkları anlamlı sayılmamalı.
+
+### Test sonuçları (`test_nu_y_esigi.m`)
+1. **Ayar uygulandı:** 8 yeni koşunun bütün yeniden planlama kayıtlarında `rap.tol.nu_y == 1e-3`. Senaryo 1 olay modunda hiç yeniden planlama yok. Kabul edilen planların hepsinde `cozucu_ok`, ν < 1e-5, ν_y < 1e-3, ihlal < 1e-5. ✔
+2. **Eski ayar korunuyor:** senaryo 2, B periyodik, `kabul_tol = []`: tabanla max|Δx| = 0, 0/9 kabul (taban 0/9). ✔
+3. **Mekanizma:** senaryo 2, t = 2 s: periyodik ve olay modlarında plan kabul edildi (ν = 1.36e-07, ν_y = 1.96e-04, ihlal = 0). ✔
+4. **Senaryo 1:** periyodikte max|Δx| = 0 ve 8/9 kabul, olayda max|Δx| = 0 ve 0/0; tabanla aynı. ✔
+
+### Karşılaştırma tablosu (temas anında; "taban" ν_y tol 1e-4, "yeni" ν_y tol 1e-3)
+
+| Senaryo | Yöntem | kabul/deneme | e_pos [m] | e_vel [m/s] | v_dikey [m/s] | v_yatay [m/s] | y_f | max\|ΔT\| [MN] | max gimbal hızı [°/s] | planlama ort. [s] | planlama en uzun [s] | t_son [s] |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 bozucu yok | A (taban) | – | 0.0006 | 0.0007 | −5.0000 | 0.0007 | 0.00082 | 0.0773 | 19.0594 | – | – | 22.6547 |
+| 1 bozucu yok | B periyodik taban | 8/9 | 0.0003 | 0.0013 | −4.9999 | 0.0013 | 0.00094 | 0.2238 | 33.2469 | 4.97 | 13.84 | 22.5447 |
+| 1 bozucu yok | B periyodik yeni | 8/9 | 0.0003 | 0.0013 | −4.9999 | 0.0013 | 0.00094 | 0.2238 | 33.2469 | 5.46 | 15.33 | 22.5447 |
+| 1 bozucu yok | B olay taban | 0/0 | 0.0006 | 0.0007 | −5.0000 | 0.0007 | 0.00082 | 0.0773 | 19.0594 | – | – | 22.6547 |
+| 1 bozucu yok | B olay yeni | 0/0 | 0.0006 | 0.0007 | −5.0000 | 0.0007 | 0.00082 | 0.0773 | 19.0594 | – | – | 22.6547 |
+| 2 başlangıç hatası | A (taban) | – | 6.7323 | 0.2718 | −5.1012 | 0.2522 | 0.20217 | 0.0877 | 36.7661 | – | – | 22.6487 |
+| 2 başlangıç hatası | B periyodik taban | 0/9 | 6.7323 | 0.2718 | −5.1012 | 0.2522 | 0.20217 | 0.0877 | 36.7661 | 9.43 | 12.98 | 22.6487 |
+| 2 başlangıç hatası | B periyodik yeni | 8/9 | 0.0007 | 0.0007 | −4.9999 | 0.0007 | 0.18023 | 0.2123 | 36.7661 | 6.65 | 16.10 | 22.6620 |
+| 2 başlangıç hatası | B olay taban | 0/9 | 6.7323 | 0.2718 | −5.1012 | 0.2522 | 0.20217 | 0.0877 | 36.7661 | 9.25 | 12.88 | 22.6487 |
+| 2 başlangıç hatası | B olay yeni | 1/1 | 0.0005 | 0.0002 | −4.9999 | 0.0002 | 0.18020 | 0.2123 | 36.7661 | 11.50 | 11.50 | 22.7204 |
+| 3 rüzgâr | A (taban) | – | 81.9240 | 11.7240 | −10.8194 | 10.1778 | 64.232 | 0.1172 | 21.2833 | – | – | 22.2320 |
+| 3 rüzgâr | B periyodik taban | 2/9 | 73.1786 | 11.1408 | −11.1703 | 9.2761 | 47.113 | 0.1323 | 28.7525 | 10.42 | 12.43 | 22.1487 |
+| 3 rüzgâr | B periyodik yeni | 2/9 | 73.1786 | 11.1408 | −11.1703 | 9.2761 | 47.113 | 0.1323 | 28.7525 | 12.05 | 14.58 | 22.1487 |
+| 3 rüzgâr | B olay taban | 1/8 | 74.4670 | 11.2428 | −11.0897 | 9.4507 | 49.211 | 0.4938 | 32.8266 | 10.37 | 12.45 | 22.1456 |
+| 3 rüzgâr | B olay yeni | 1/8 | 74.4670 | 11.2428 | −11.0897 | 9.4507 | 49.211 | 0.4938 | 32.8266 | 11.62 | 13.95 | 22.1456 |
+| 4 ikisi | A (taban) | – | 86.7639 | 12.2484 | −10.8846 | 10.7422 | 76.215 | 0.1226 | 32.3473 | – | – | 22.2314 |
+| 4 ikisi | B periyodik taban | 0/9 | 86.7639 | 12.2484 | −10.8846 | 10.7422 | 76.215 | 0.1226 | 32.3473 | 10.79 | 15.34 | 22.2314 |
+| 4 ikisi | B periyodik yeni | 1/9 | 80.8006 | 12.1737 | −11.4715 | 10.3110 | 63.373 | 0.2196 | 32.3473 | 11.88 | 14.86 | 22.2542 |
+| 4 ikisi | B olay taban | 0/9 | 86.7639 | 12.2484 | −10.8846 | 10.7422 | 76.215 | 0.1226 | 32.3473 | 10.66 | 13.02 | 22.2314 |
+| 4 ikisi | B olay yeni | 1/8 | 80.8006 | 12.1737 | −11.4715 | 10.3110 | 63.373 | 0.2196 | 32.3473 | 12.46 | 15.66 | 22.2542 |
+
+Senaryo 2'nin yeni koşularında temas yok: araç planın sonunda yerin hemen üstünde (h_son periyodikte 1.94e-04 m, olayda 4.58e-04 m). Yeni plan t_f'yi biraz uzattığı için t_son 22.6620 / 22.7204 s. Rüzgârlı senaryoların hepsinde temas var.
+
+### Yeniden planlama kayıtları
+
+**Senaryo 2, B periyodik (8/9)**
+
+| t [s] | kabul | ν | ν_y | ihlal | tur | durma | planlama [s] |
+|---|---|---|---|---|---|---|---|
+| 2.00 | 1 | 1.36e-07 | 1.96e-04 | 0.0e+00 | 10 | dJ | 11.60 |
+| 4.00 | 1 | 4.42e-07 | 1.02e-04 | 0.0e+00 | 15 | dJ | 16.10 |
+| 6.00 | 1 | 2.10e-08 | 4.63e-06 | 6.6e-06 | 3 | stall | 5.25 |
+| 8.00 | 1 | 2.10e-08 | 4.63e-06 | 6.6e-06 | 3 | stall | 5.21 |
+| 10.00 | 1 | 5.29e-08 | 4.63e-06 | 6.6e-06 | 3 | stall | 5.22 |
+| 12.00 | 0 | 1.25e-05 | 9.03e-05 | 0.0e+00 | 7 | dJ | 7.86 |
+| 14.00 | 1 | 2.67e-08 | 1.90e-06 | 6.7e-06 | 3 | stall | 4.71 |
+| 16.00 | 1 | 8.67e-08 | 1.51e-07 | 0.0e+00 | 1 | dJ | 2.15 |
+| 18.00 | 1 | 1.01e-07 | 1.73e-07 | 0.0e+00 | 1 | dJ | 1.73 |
+
+**Senaryo 2, B olay (1/1)**
+
+| t [s] | kabul | ν | ν_y | ihlal | tur | durma | planlama [s] |
+|---|---|---|---|---|---|---|---|
+| 2.00 | 1 | 1.36e-07 | 1.96e-04 | 0.0e+00 | 10 | dJ | 11.50 |
+
+Bu plandan sonra hata olay eşiğinin altında kaldığı için yeni bir yeniden planlama tetiklenmedi.
+
+**Senaryo 4, B periyodik (1/9)**
+
+| t [s] | kabul | ν | ν_y | ihlal | tur | durma | planlama [s] |
+|---|---|---|---|---|---|---|---|
+| 2.00 | 1 | 2.17e-06 | 5.13e-04 | 0.0e+00 | 10 | dJ | 11.61 |
+| 4.00 | 0 | 8.70e-05 | 1.87e-04 | 0.0e+00 | 14 | dJ | 14.43 |
+| 6.00 | 0 | 4.18e-03 | 6.81e-05 | 0.0e+00 | 9 | dJ | 9.72 |
+| 8.00 | 0 | 8.48e-03 | 2.97e-05 | 0.0e+00 | 13 | dJ | 14.86 |
+| 10.00 | 0 | 1.06e-02 | 2.10e-05 | 0.0e+00 | 13 | dJ | 12.71 |
+| 12.00 | 0 | 1.64e-02 | 3.38e-04 | 0.0e+00 | 11 | alg1 | 13.53 |
+| 14.00 | 0 | 3.23e-02 | 3.52e-02 | 0.0e+00 | 9 | alg1 | 12.26 |
+| 16.00 | 0 | 4.09e-02 | 1.52e-02 | 0.0e+00 | 5 | alg1 | 7.65 |
+| 18.00 | 0 | 6.76e-02 | 6.38e-01 | 0.0e+00 | 7 | alg1 | 10.17 |
+
+**Senaryo 4, B olay (1/8)**
+
+| t [s] | kabul | ν | ν_y | ihlal | tur | durma | planlama [s] |
+|---|---|---|---|---|---|---|---|
+| 2.00 | 1 | 2.17e-06 | 5.13e-04 | 0.0e+00 | 10 | dJ | 11.49 |
+| 6.00 | 0 | 4.18e-03 | 6.81e-05 | 0.0e+00 | 9 | dJ | 9.80 |
+| 8.00 | 0 | 8.48e-03 | 2.97e-05 | 0.0e+00 | 13 | dJ | 15.66 |
+| 10.00 | 0 | 1.06e-02 | 2.10e-05 | 0.0e+00 | 13 | dJ | 14.29 |
+| 12.00 | 0 | 1.64e-02 | 3.38e-04 | 0.0e+00 | 11 | alg1 | 15.54 |
+| 14.00 | 0 | 3.23e-02 | 3.52e-02 | 0.0e+00 | 9 | alg1 | 13.72 |
+| 16.00 | 0 | 4.09e-02 | 1.52e-02 | 0.0e+00 | 5 | alg1 | 8.26 |
+| 18.00 | 0 | 6.76e-02 | 6.38e-01 | 0.0e+00 | 7 | alg1 | 10.95 |
+
+### Yorum
+- **İyileşme:** Başlangıç hatasında (senaryo 2) ilk plan kabul ediliyor ve B, hatayı tamamen gideriyor: e_pos 6.7323 m'den periyodikte 0.0007 m'ye, olayda 0.0005 m'ye iniyor; dikey hız −5.1012'den −4.9999 m/s'ye geliyor. Senaryo 4'te yalnızca t = 2 s planı kabul ediliyor: e_pos 86.76'dan 80.80 m'ye, y_f 76.215'ten 63.373'e iniyor. Sonraki planlar artık ν_y yüzünden değil, fiziksel ν (4e-03–7e-02) yüzünden reddediliyor. Rüzgâr senaryosunda (3) ν_y yüzünden reddedilen plan yoktu; sonuçlar değişmedi.
+- **Bedel:** Plan değişimindeki komut sıçraması büyüyor: max|ΔT| senaryo 2'de 0.0877'den 0.2123 MN'ye, senaryo 4'te 0.1226'dan 0.2196 MN'ye çıkıyor. Max gimbal hızı değişmedi. y_f hiçbir senaryoda kötüleşmedi. Planlama süreleri aynı düzeyde (ortalama 6.7–12.5 s, en uzun 16.1 s); farklar duvar saati gürültüsü içinde.
+
+**Sunum için tek cümle:** ν_y toleransı 1e-4'ten 1e-3'e gevşetildi → başlangıç hatasında Sürüm B'nin iniş konum hatası 6.73 m'den 0.0007 m'ye (olay: 0.0005 m) düştü; rüzgâr + başlangıç hatasında 86.76 m'den 80.80 m'ye indi; rüzgârlı senaryolarda kalan retler fiziksel kusur ν yüzünden.
+
+### Açık sorular
+- Senaryo 1'de B periyodiğin y_f'si (9.38e-04) A'nınkinden (8.20e-04) biraz büyük. Bu durum Faz 1'den beri var ve İP-2 ile ilgili değil. Karar noktası açısından göz ardı edilebilir mi?
+- Plan değişiminde max|ΔT| ~0.21 MN'ye çıkıyor. Komut hızı kısıtları kapalı kalmaya devam etsin mi (6.3 kararı)?
