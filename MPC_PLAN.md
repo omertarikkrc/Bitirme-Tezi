@@ -156,3 +156,68 @@ Her aşamada: uygula → testleri MATLAB'da çalıştır → geçince yerel comm
 - Hızlandırma (MATLAB Coder / CasADi C kodu)
 - Planlayıcıda Kartezyen gimbal
 - Literatür karşılaştırması
+
+## 9. Faz 2 — Sürüm B iyileştirmeleri
+
+Faz 1 (Aşama 0–6) `mpc-v1-tracking-replanning` etiketinde. Faz 1'de Sürüm B'nin yeniden planlarının çoğu bozucu altında reddedildi: başlangıç hatasında ilk planlar yalnızca ν_y (STC sayacı kusuru) eşiği yüzünden, sonrakiler ve rüzgârdakiler fiziksel ν yüzünden. Faz 2'nin amacı, Sürüm B'nin bu planları kabul edebilmesi ve sonuçların tez için basit ve karşılaştırılabilir olması.
+
+### 9.1 Genel kurallar (Karar)
+- Basitlik: Çözüm, kod ve sonuçlar olabildiğince basit tutulur. Her iş paketi tek cümleyle anlatılabilmeli: "X uygulandı → sonuç şu kadar değişti."
+- Bir prompt, bir iş paketi: Her iş paketi (İP) ayrı bir promptla başlatılır. İP bitince (testler → commit → RAPOR.md) dur; sonrakine kendiliğinden geçme.
+- Üst üste ekleme: taban (İP-1) → + ν_y eşiği (İP-2) → + sapma sönümlü sıcak başlangıç (İP-3) → rüzgâr testleri (İP-4). Her İP bir öncekiyle aynı tabloda karşılaştırılır.
+- Eski davranış her zaman bir seçenek olarak kalır (karşılaştırma ve regresyon için).
+- `utils/`'e yeni istisna yok.
+- Git adlandırma: Etiket ve commit mesajları yapılan işi anlatan İngilizce ifadeler olur; GitHub'a sonradan bakan biri anlamalı. "Faz", "İP", "D1", "aşama" gibi iç kodlar git adlarında kullanılmaz.
+- Yedek deneyler kullanıcı onayı olmadan yapılmaz: D2 (göreli kabul: yeni plan eskisinden iyiyse kabul), D3 (erken durmayı engelleme: ν/ν_y eşik üstündeyken SCP'yi devam ettirme), D4 (ölçülen durumdan eski girdilerle uçurarak sıcak başlangıç).
+
+### 9.2 İş paketleri
+**İP-0 — Hazırlık.** `mpc-v1-tracking-replanning` etiketi; bu bölüm; CLAUDE.md'ye çalışma ve git adlandırma kuralları.
+
+**İP-1 — Yere temas.**
+- `mpc_simule` ve `mpc_simule_B`: her gerçek sistem adımından sonra irtifa h = x(4) kontrol edilir. h ≤ 0 olursa temas anı adım içinde doğrusal ara değerle bulunur: α = h_önce / (h_önce − h_sonra), t_c = t_önce + α·Δt, x_c = x_önce + α·(x_sonra − x_önce). Simülasyon t_c'de, x_c ile biter.
+- Temas olmazsa simülasyon eskisi gibi referansın t_f'sinde biter.
+- Ölçütlere eklenir: bitiş zamanı [s], bitiş irtifası [m], temas (doğru/yanlış).
+- Kabul: (1) bozucu yokken bütün yöntemlerde sonuçlar Faz 1 ile birebir aynı (temas tetiklenmez); (2) rüzgârlı açık döngüde temas t_f'den önce ve |h_son| < 1e-6 m.
+- Çıktı: Faz 2 taban tablosu — 4 senaryo × (açık döngü, A, B periyodik, B olay).
+
+**İP-2 — ν_y eşiğini gevşetme (D1).**
+- `plan_kabul` ν_y toleransı 1e-4 → 1e-3 (`ayarlar_B`'de; eski değer seçenek olarak kalır).
+- 4 senaryo × (B periyodik, B olay). Tablo taban tablosuyla yan yana: kabul/deneme, e_pos, e_vel, y_f, max|ΔT|, gimbal hızı, planlama süresi.
+- Karar noktası: y_f Sürüm A'dan kötüleşirse dur ve raporla (kullanıcı D2'yi değerlendirecek).
+
+**İP-3 — Sapma sönümlü sıcak başlangıç (D6), İP-2'nin üstüne.**
+- `sicak_baslangic`'e yöntem seçeneği: `'referans'` (Faz 1 yöntemi, varsayılan) ve `'sapma_sonum'`.
+- `'sapma_sonum'`: düğüm zamanları ve U eskisi gibi; durumlar X_k = x_ref(t_k) + (1 − s_k)·Δx₀, burada Δx₀ = x_ölçülen − x_ref(t_şimdi) (1–14. durumlar) ve s_k = (t_k − t_şimdi)/(t_f − t_şimdi). İlk düğüm ölçülen durum, son düğüm planın son durumu olur. Kuaterniyon her düğümde birim uzunluğa getirilir. y eskisi gibi işlenir.
+- Bu, §5'teki "X ince referanstan örneklenir" kararına Faz 2'de eklenen bir seçenektir.
+- Kabul: birim test — senaryo 2, t = 2 s: ilk tahminin max|ν|'si `'sapma_sonum'`da `'referans'`tan küçük. Sonra 4 senaryo × 2 mod.
+- Karar noktası: iyileşme yoksa dur ve raporla (kullanıcı D4'ü değerlendirecek).
+
+**İP-4 — Rüzgâr senaryoları.**
+- Sabit rüzgâr: 2,5, 5 ve 10 m/s (+x yönü, başlangıç hatası yok).
+- Geçici rüzgâr: 10 m/s, yalnızca global zaman 5 ≤ t < 10 s. `utils/`'e dokunmadan: simülasyon döngüsü her adımın başında gerçek sistemin `wind_I`'sini saate göre açar ya da kapatır.
+- Yöntemler: açık döngü, A, B periyodik, B olay (İP-2 ve İP-3 ayarlarıyla).
+- Kabul: geçici rüzgârlı koşu 5 s'ye kadar rüzgârsız koşuyla birebir aynı.
+- Karar noktası: geçici rüzgâr çok büyük hata verirse raporla; kullanıcı 5 m/s'ye düşürmeyi değerlendirecek.
+- Çıktı: "iniş hatası – rüzgâr şiddeti" figürü; geçici rüzgâr için e(t) figürü (rüzgâr aralığı gölgeli).
+
+**İP-5 — Toparlama.**
+- Tez için son tablo: her senaryo için açık döngü, A, B (Faz 1), B (Faz 2).
+- En fazla 3 figür (§7 kuralları).
+- RAPOR.md'ye Faz 2 özeti ve her İP için MATLAB sayılarıyla tek cümlelik sonuç listesi (sunum için).
+- İsteğe bağlı: yeniden planlamaların tur sayısı dağılımı.
+
+### 9.3 Faz 1 açık sorularının kararları
+- 1.1: Ölçüt olduğu gibi kalır.
+- 2.1: Kabul; raporda sınırlama olarak belirtilir.
+- 3.1: 100 m altında gimbal sınırı 1° kalır; raporda belirtilir.
+- 3.2: 1°/10° geçişi referans irtifasına göre kalır.
+- 4.1: İP-4.
+- 4.2: İP-1.
+- 4.3: Bozucu kestirimi yapılmaz.
+- 5.1: `prox_linear`'a dokunulmaz.
+- 5.2: Göreli durma eşiği 1e-3 kalır.
+- 6.1: İP-3 (D6); D4 yedek.
+- 6.2: İP-2 (D1); D2 yedek.
+- 6.3: Komut hızı kısıtları kapalı kalır.
+- 6.4: Olay eşiği ve t_tut ayarlanmaz.
+- 6.5: İP-3'ten sonra değerlendirilir.

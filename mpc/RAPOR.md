@@ -530,3 +530,17 @@ Sonuç: **geçti** (kabul testlerinin hepsi). Sürüm B'nin bozucu altındaki fa
 - Referans değişiminde komut sıçraması büyüyor (bozucusuz periyodik: max|ΔT| 0.224 MN). Komut hızı kısıtları (şu an kapalı) Sürüm B'de açılsın mı?
 - Olay eşiği (5) ve t_tut (0,5 s) ayarlanmadı.
 - Senaryo 2 ve 4'te olay modu, başlangıç hatası yüzünden periyodikle aynı davranıyor. Eşik e'nin mutlak değerine değil artışına mı bakmalı?
+
+# Faz 2 — Sürüm B iyileştirmeleri
+
+İlk dönemin (Aşama 0–6) sonu `mpc-v1-tracking-replanning` etiketinde saklandı. Bu dönemin amacı Sürüm B'nin bozucu altında yeniden planları kabul edebilmesi; plan ve iş paketleri `MPC_PLAN.md` §9'da.
+
+## İP-0 — Hazırlık
+
+**Ne yapıldı:**
+- Çalışma ağacı ve dal kontrol edildi: `mpc` dalı, takip edilen dosyalarda değişiklik yok (yalnızca izlenmeyen, kullanıcıya ait `html/` klasörü var; dokunulmadı).
+- Açıklamalı etiket `mpc-v1-tracking-replanning` konuldu. Gösterdiği commit: `d74a228` ("MPC stage 6: version B (periodic / event replanning + tracker), metrics for all modes"). Push edilmedi.
+- `MPC_PLAN.md`'ye §9 "Faz 2 — Sürüm B iyileştirmeleri" eklendi (genel kurallar, İP-0…İP-5, Faz 1 açık sorularının kararları). Önceki bölümlere dokunulmadı.
+- `CLAUDE.md`'ye iki kural eklendi: Faz 2'de her iş paketi ayrı promptla başlar ve bitince durulur; etiket ve commit mesajlarında iç kodlar ("Faz", "İP", "D1", "aşama") kullanılmaz.
+
+**Değişen dosyalar:** `MPC_PLAN.md`, `CLAUDE.md`, `mpc/RAPOR.md`. Kod değişikliği ve MATLAB koşusu yok.

@@ -32,6 +32,7 @@ Kullanıcı başında olmayabilir. Onay beklemeden ilerle:
    - `utils/`'te yukarıdaki iki istisna dışında değişiklik gerekiyorsa,
    - `MPC_PLAN.md`'deki bir tasarım kararından sapmak gerekiyorsa,
    - geri alınamaz bir işlem gerekiyorsa (dosya silme, git geçmişini değiştirme).
+5. **Faz 2'de** her iş paketi (İP) ayrı bir promptla başlatılır. Bir iş paketi bitince (testler → commit → RAPOR.md) dur ve kısa bir özet ver; sonraki iş paketine kendiliğinden geçme.
 
 ### `mpc/RAPOR.md` aşama bölümü (Türkçe)
 - Ne yapıldı, hangi dosyalar eklendi/değişti
@@ -52,6 +53,7 @@ Satır satır kod açıklamasını kullanıcı dönünce, isterse yap; raporda t
 - Her aşamanın testleri geçince yerel commit at; mesajlar İngilizce.
 - **Push etme**; push'u kullanıcı yapar.
 - Geçmişi yeniden yazma yok: rebase, `reset --hard`, force push kullanma.
+- Etiket ve commit mesajları yapılan işi anlatsın; GitHub'a sonradan bakan biri anlayabilmeli. "Faz", "İP", "D1", "aşama" gibi iç kodları git adlarında kullanma.
 
 ## İletişim
 - Kullanıcıyla Türkçe konuş.
