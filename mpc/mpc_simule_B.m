@@ -6,7 +6,9 @@ function sim = mpc_simule_B(ref, lin, params_plan, params_real, x0, ctrl, model,
 %   params_real : scaled params of the real system (may contain wind_I)
 %   x0          : 15x1 true initial state (scaled)
 %   ctrl        : tracking MPC (mpc_kur), model: track_model
-%   oB          : settings (ayarlar_B); oB.replan_mode = 'none' gives version A
+%   oB          : settings (ayarlar_B); oB.replan_mode = 'none' gives version A;
+%                 oB.yere_temas (default true): stop at ground contact as in
+%                 mpc_simule (linear interpolation inside the step, temas_ara)
 %
 %   Each step j of the current reference (local time ref.t(j), global time
 %   t_ofs + ref.t(j)):
@@ -21,11 +23,15 @@ function sim = mpc_simule_B(ref, lin, params_plan, params_real, x0, ctrl, model,
 %
 %   sim.t, sim.x, sim.du, sim.u_cart, sim.t_solve, sim.ok, sim.e (per step),
 %   sim.replan (struct array: t, t_rem, ok, t_plan, t_disc, n_tur, durma, rap),
-%   sim.n_fail, sim.refs (references used, with their global offset)
+%   sim.n_fail, sim.refs (references used, with their global offset),
+%   sim.temas, sim.t_son [s], sim.alpha (as in mpc_simule)
 
     opts = ctrl.opts;
     mode = oB.replan_mode;
     K = params_plan.K;
+    yere_temas = ~isfield(oB, 'yere_temas') || oB.yere_temas;
+    temas = false;
+    alpha = NaN;
 
     t_ofs = 0;            % global time of the current reference's t = 0
     t_last = 0;           % global time of the last (re)plan (initial plan at 0)
@@ -97,6 +103,7 @@ function sim = mpc_simule_B(ref, lin, params_plan, params_real, x0, ctrl, model,
 
         % ---- MPC and real-system step ----
         [du, info_m] = mpc_adim(ctrl, dx0, j, ref, lin, u_prev);
+        x_a = x;
         x = plant_step(x, ref.t(j), ref.t(j + 1), ref, du, params_real);
         n = n + 1;
         T(n + 1) = t_ofs + ref.t(j + 1);
@@ -107,6 +114,11 @@ function sim = mpc_simule_B(ref, lin, params_plan, params_real, x0, ctrl, model,
         OK(n) = info_m.ok;
         E(n) = norm(dx0 ./ opts.tol_x);
         u_prev = UC(:, n);
+        if yere_temas && x(4) <= 0
+            [T(n + 1), X(:, n + 1), alpha] = temas_ara(T(n), x_a, T(n + 1), x);
+            temas = true;
+            break
+        end
         j = j + 1;
     end
 
@@ -121,4 +133,7 @@ function sim = mpc_simule_B(ref, lin, params_plan, params_real, x0, ctrl, model,
     sim.replan = replan;
     sim.refs = refs;
     sim.mode = mode;
+    sim.temas = temas;
+    sim.t_son = sim.t(end);
+    sim.alpha = alpha;
 end

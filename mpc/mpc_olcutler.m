@@ -13,6 +13,8 @@ function M = mpc_olcutler(sim, x_target, params)
 %   M.gdot_max [deg/s]             largest gimbal angular rate between steps
 %   M.t_mean, M.t_max [s]          MPC solve times (NaN for open loop)
 %   M.n_fail                       solver failures
+%   M.t_son [s], M.h_son [m]       final time and altitude of the run
+%   M.temas                        true if the run stopped at ground contact
 
     r_s = params.r_scale;
     m_s = params.m_scale;
@@ -42,4 +44,7 @@ function M = mpc_olcutler(sim, x_target, params)
     else
         M.n_fail = 0;
     end
+    M.t_son = sim.t(end);
+    M.h_son = xf(4)*r_s;
+    M.temas = isfield(sim, 'temas') && sim.temas;
 end

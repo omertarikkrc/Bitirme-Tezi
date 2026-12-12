@@ -544,3 +544,64 @@ Sonuç: **geçti** (kabul testlerinin hepsi). Sürüm B'nin bozucu altındaki fa
 - `CLAUDE.md`'ye iki kural eklendi: Faz 2'de her iş paketi ayrı promptla başlar ve bitince durulur; etiket ve commit mesajlarında iç kodlar ("Faz", "İP", "D1", "aşama") kullanılmaz.
 
 **Değişen dosyalar:** `MPC_PLAN.md`, `CLAUDE.md`, `mpc/RAPOR.md`. Kod değişikliği ve MATLAB koşusu yok.
+
+## İP-1 — Yere temas
+
+### Ne yapıldı
+Simülasyonlar artık araç yere değdiği anda bitiyor. Her gerçek sistem adımından (`plant_step`) ve o adımın kayıtları yazıldıktan sonra irtifa h = x(4) kontrol ediliyor. h ≤ 0 ise temas anı adımın içinde doğrusal ara değerle bulunuyor; son kaydın zamanı ve durumu temas anıyla değiştiriliyor ve döngü bitiyor (Sürüm B'de yeniden planlama da bitiyor). Temas olmazsa simülasyon eskisi gibi referansın sonunda bitiyor. Faz 2'nin taban tablosu bu kuralla çıkarıldı.
+
+### Yeni / değişen dosyalar
+- `mpc/temas_ara.m` (yeni): temas anının ara değeri.
+- `mpc/mpc_simule.m`: isteğe bağlı 7. girdi `yere_temas` (varsayılan true). `'open'` modunda `ctrl` ve `lin` için `[]` verilebiliyor. Yeni alanlar: `sim.temas`, `sim.t_son`, `sim.alpha`.
+- `mpc/mpc_simule_B.m`: `oB.yere_temas` alanı (yoksa true sayılıyor). Aynı yeni alanlar.
+- `mpc/ayarlar_B.m`: `oB.yere_temas = true`.
+- `mpc/mpc_olcutler.m`: `M.t_son` [s], `M.h_son` [m], `M.temas`.
+- `mpc/olcut_tablosu.m`: `t_son`, `h_son`, `temas` sütunları (M'de yoksa NaN / false). Var olan sütunlar değişmedi.
+- `mpc/testler/test_yere_temas.m` (yeni): kabul testi ve taban tablosu. B koşuları `mpc/sonuclar/taban/` altında önbellekte (`yeniden` bayrağı). Çıktılar: `mpc/sonuclar/taban_olcutler.csv`, `mpc/sonuclar/taban.mat` (`T`, `sims`).
+
+### Fonksiyonlar
+- `[t_c, x_c, alpha] = temas_ara(t_a, x_a, t_b, x_b)`: girdi olarak adımın başındaki ve sonundaki zaman ile 15 boyutlu durum verilir (h_a = x_a(4) > 0, h_b = x_b(4) ≤ 0). α = h_a/(h_a − h_b), t_c = t_a + α(t_b − t_a), x_c = x_a + α(x_b − x_a). Ara değer 15 durumun hepsine uygulanır.
+- `mpc_simule` / `mpc_simule_B`: her adımdan sonra `x(4) ≤ 0` testi yapılır. Temas varsa `temas_ara` çağrılır, kayıt dizileri temas adımında kesilir, `temas = true` olur ve döngüden çıkılır. Temas adımının girdi kayıtları (`du`, `u_cart`, `t_solve`, `ok`, `e`) olduğu gibi kalır.
+
+### Kararlar ve varsayımlar
+- **Varsayım:** Kabul (3)'teki "birebir aynı" kontrolü Faz 1 sim kayıtlarından (`asama4.mat`, `asama6/*.mat`) aynı `mpc_olcutler` ile hesaplanan ölçütlere karşı yapıldı ve fark tam 0 çıktı. `asama6_olcutler.csv` dosyası 15 anlamlı basamakla yazıldığı için CSV ile fark 1e-19–5e-18 düzeyinde (göreli en çok 3.8e-15). Bu fark yazım yuvarlamasından geliyor; CSV için göreli tolerans 1e-14 kullanıldı.
+- Kabul (4)'te "son referansın bitiş anı" A ve açık döngü için `ref.t_f`, B için `refs(end).t_ofs + refs(end).ref.t_f` alındı.
+- `sim.t_son` adı `oB.t_son` (son 3 s'de yeniden planlama yok) ayarından farklı bir şeydir; ikisi farklı yapılarda olduğu için çakışmıyor.
+
+### Test sonuçları (`test_yere_temas.m`, B koşuları yeniden hesaplandı, sonra önbellekten tekrar çalıştırıldı)
+1. **Seçenek kapalıyken Faz 1 ile aynı:** senaryo 3, `yere_temas = false`. Açık döngüde max|Δx| = 0, A'da max|Δx| = 0; temas yok. ✔
+2. **Temasa kadar Faz 1 ile aynı:** 16 koşunun hepsinde temas adımından önceki bütün adımlarda max|Δx| = 0. Temassız koşularda karşılaştırma bütün yörünge üzerinde yapıldı. B koşuları da birebir aynı (yeniden planlama kayıtları da aynı). ✔
+3. **Bozucu yok (senaryo 1):** dört yöntemde de temas tetiklenmedi. e_pos, e_vel ve y_f, Faz 1 kayıtlarıyla fark 0 (CSV ile bkz. Varsayım). Uçuş sonu irtifası açık döngüde 5.14e-04 m, A'da 5.38e-04 m, B periyodikte 1.34e-04 m, yani araç yerin hemen üstünde. ✔
+4. **Temas tutarlılığı:** 12 koşuda temas oldu. Hepsinde 0 < α ≤ 1 (α en küçük 0.314162, en büyük 0.889464), h_son = 0 m (tam), t_son ≤ son referansın bitişi. ✔
+5. **Rüzgârlı açık döngü:** senaryo 3'te temas 18.3645 s'de, senaryo 4'te 18.2413 s'de; t_f = 22.6547 s. ✔
+
+### Taban tablosu (Faz 1: t_f anında / şimdi: temas anında)
+
+| Senaryo | Yöntem | e_pos Faz 1 [m] | e_pos [m] | e_vel Faz 1 [m/s] | e_vel [m/s] | t_son Faz 1 [s] | t_son [s] | temas | kabul/deneme |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 bozucu yok | açık döngü | 5.149e-04 | 5.149e-04 | 2.245e-04 | 2.245e-04 | 22.6547 | 22.6547 | hayır | – |
+| 1 bozucu yok | A | 5.885e-04 | 5.885e-04 | 6.541e-04 | 6.541e-04 | 22.6547 | 22.6547 | hayır | – |
+| 1 bozucu yok | B periyodik | 2.799e-04 | 2.799e-04 | 1.267e-03 | 1.267e-03 | 22.5447 | 22.5447 | hayır | 8/9 |
+| 1 bozucu yok | B olay | 5.885e-04 | 5.885e-04 | 6.541e-04 | 6.541e-04 | 22.6547 | 22.6547 | hayır | 0/0 |
+| 2 başlangıç hatası | açık döngü | 40.7839 | 17.7449 | 10.3340 | 17.1215 | 22.6547 | 20.9863 | evet | – |
+| 2 başlangıç hatası | A | 6.7339 | 6.7323 | 0.2519 | 0.2718 | 22.6547 | 22.6487 | evet | – |
+| 2 başlangıç hatası | B periyodik | 6.7339 | 6.7323 | 0.2519 | 0.2718 | 22.6547 | 22.6487 | evet | 0/9 |
+| 2 başlangıç hatası | B olay | 6.7339 | 6.7323 | 0.2519 | 0.2718 | 22.6547 | 22.6487 | evet | 0/9 |
+| 3 rüzgâr | açık döngü | 251.8188 | 276.7933 | 29.9528 | 32.3837 | 22.6547 | 18.3645 | evet | – |
+| 3 rüzgâr | A | 86.5263 | 81.9240 | 11.3402 | 11.7240 | 22.6547 | 22.2320 | evet | – |
+| 3 rüzgâr | B periyodik | 77.7175 | 73.1786 | 10.3260 | 11.1408 | 22.6038 | 22.1487 | evet | 2/9 |
+| 3 rüzgâr | B olay | 79.0592 | 74.4670 | 10.6104 | 11.2428 | 22.5963 | 22.1456 | evet | 1/8 |
+| 4 ikisi | açık döngü | 254.4492 | 275.2399 | 24.0783 | 30.8471 | 22.6547 | 18.2413 | evet | – |
+| 4 ikisi | A | 91.6348 | 86.7639 | 12.0212 | 12.2484 | 22.6547 | 22.2314 | evet | – |
+| 4 ikisi | B periyodik | 91.6348 | 86.7639 | 12.0212 | 12.2484 | 22.6547 | 22.2314 | evet | 0/9 |
+| 4 ikisi | B olay | 91.6348 | 86.7639 | 12.0212 | 12.2484 | 22.6547 | 22.2314 | evet | 0/9 |
+
+y_f (temas anında): senaryo 2'de açık döngü 22.596, A/B 0.20217; senaryo 3'te açık döngü 8999.9, A 64.232, B periyodik 47.113, B olay 49.211; senaryo 4'te açık döngü 8304.6, A/B 76.215. Tablonun tamamı `taban_olcutler.csv` dosyasında.
+
+**Yorum:** Bozucu olan 12 koşunun hepsi yere değdi.
+- Açık döngüde temas belirgin biçimde erken: başlangıç hatasında 1.67 s, rüzgârda yaklaşık 4.3 s önce. Araç yere hızla çarpıyor; e_vel 17.1–32.4 m/s.
+- MPC'li koşularda temas senaryo 2'de son adımda (0.006 s erken), rüzgârlı senaryolarda 0.42–0.46 s erken. Rüzgârlı senaryolarda e_pos 4.5–4.9 m küçülüyor, e_vel 0.23–0.82 m/s büyüyor.
+- Sıralama değişmedi: B < A < açık döngü (senaryo 3). Senaryo 2 ve 4'te B hiçbir planı kabul etmediği için A ile aynı.
+
+### Açık sorular
+- Temas anındaki e_vel artık "yere çarpma hızına" karşılık geliyor (rüzgârlı MPC koşularında 11–12 m/s). Ölçüt olarak dikey ve yatay bileşenler ayrı ayrı raporlansın mı?

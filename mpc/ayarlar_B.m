@@ -12,5 +12,6 @@ function oB = ayarlar_B(replan_mode)
     oB.t_son       = 3.0;     % [s] no replanning in the last t_son seconds of the plan
     oB.tur         = 30;      % SCP iteration limit per replanning
     oB.kabul_tol   = [];      % plan_kabul tolerances ([] = defaults)
+    oB.yere_temas  = true;    % stop the simulation at ground contact (x(4) <= 0)
     oB.verbose     = true;
 end
